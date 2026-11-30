@@ -359,6 +359,10 @@ impl Bg {
     /// The pty is resized first when the area changed.
     pub fn paint(&mut self, b: &mut Buffer, t: u64) {
         let a = b.area;
+        // the effects take `% width` / `% height` and clamp to `width - 1`
+        if a.width == 0 || a.height == 0 {
+            return;
+        }
         self.resize(a.height, a.width);
         let occ: Vec<bool> = (0..a.height)
             .flat_map(|y| (0..a.width).map(move |x| (x, y)))
@@ -802,4 +806,23 @@ fn dim(c: (f32, f32, f32), k: f32) -> Color {
     let base = (26.0, 20.0, 38.0);
     let m = |x: f32, b: f32| (b + (x - b) * k) as u8;
     Color::Rgb(m(c.0, base.0), m(c.1, base.1), m(c.2, base.2))
+}
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+    use ratatui::layout::Rect;
+
+    #[test]
+    fn an_empty_area_does_not_panic() {
+        for name in NATIVE {
+            for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+                let mut bg = Bg::new(name, h, w).unwrap();
+                let mut b = Buffer::empty(Rect::new(0, 0, w, h));
+                for t in 0..3 {
+                    bg.paint(&mut b, t);
+                }
+            }
+        }
+    }
 }

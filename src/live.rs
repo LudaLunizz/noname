@@ -424,12 +424,7 @@ fn rel(p: &str) -> String {
     if let Some(r) = p.strip_prefix(&format!("{cwd}{}", std::path::MAIN_SEPARATOR)) {
         return r.to_string();
     }
-    if !h.is_empty()
-        && let Some(r) = p.strip_prefix(&h)
-    {
-        return format!("~{r}");
-    }
-    p.to_string()
+    crate::sys::tilde(p, &h).unwrap_or_else(|| p.to_string())
 }
 
 fn one(s: &str, n: usize) -> String {
@@ -959,7 +954,7 @@ impl App {
             uid: HashMap::new(),
             rwp: None,
             c0: 0.0,
-            w0: 0.0,
+            w0: -1.0,
             cmds: vec![],
             cms: vec![],
             #[cfg(unix)]
@@ -1303,8 +1298,10 @@ impl App {
                     self.t0 = self.t;
                 }
                 self.bs.push(B::Sys(format!("/{r}")));
+                let w = self.d7;
                 if let Some(l) = &mut self.lv {
                     l.tb = self.bs.len();
+                    l.w0 = w;
                 }
                 self.busy = true;
                 self.send(json!({"type": "user", "message": {"role": "user", "content": format!("/{r}")}}));
@@ -2359,8 +2356,11 @@ impl App {
                     let tool = sv(&e, "tool_use_id");
                     match self.tasks.iter_mut().find(|t| t.id == id) {
                         Some(t) => {
-                            t.desc = desc;
+                            // a restart runs again: fresh start time, no old end time
+                            t.desc = one(&desc, 200);
                             t.st = 0;
+                            t.t0 = now;
+                            t.t1 = 0;
                         }
                         None => self.tasks.push(Task {
                             id,
@@ -3400,6 +3400,50 @@ mod queue_tests {
             cs: None,
         });
         (a, cat)
+    }
+
+    fn result(a: &mut App) {
+        a.ev(json!({"type": "result", "subtype": "success", "total_cost_usd": 0.0, "duration_ms": 1000, "usage": {"input_tokens": 10, "output_tokens": 5}}));
+    }
+
+    fn last_rc(a: &App) -> String {
+        a.bs.iter()
+            .rev()
+            .find_map(|b| {
+                if let B::Rc(r, _) = b {
+                    Some(r.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn week_delta_counts_from_a_passed_through_command() {
+        let (mut a, cat) = fake();
+        a.d7 = 40.0;
+        a.lcmd("compact");
+        a.d7 = 42.0;
+        result(&mut a);
+        assert!(last_rc(&a).contains("+2% week"), "{}", last_rc(&a));
+        drop(sent(a, cat));
+    }
+
+    #[test]
+    fn a_restarted_task_runs_again() {
+        let (mut a, cat) = fake();
+        let start = |d: &str| json!({"type": "system", "subtype": "task_started", "task_id": "t1", "task_type": "local_bash", "description": d});
+        a.t = 10;
+        a.ev(start("first"));
+        a.tasks[0].t1 = 20;
+        a.tasks[0].st = 1;
+        a.t = 30;
+        a.ev(start("line one\nline two"));
+        let t = &a.tasks[0];
+        assert_eq!((t.st, t.t0, t.t1), (0, 30, 0));
+        assert!(!t.desc.contains('\n'));
+        drop(sent(a, cat));
     }
 
     fn sent(mut a: App, mut cat: Child) -> Vec<Value> {

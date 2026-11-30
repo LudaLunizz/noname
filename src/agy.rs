@@ -222,8 +222,10 @@ impl App {
                     Some(i) => {
                         if let Some(B::T(t)) = self.bs.get_mut(i) {
                             // a closing event may repeat the whole text instead of adding the last piece
-                            if done && d.len() >= t.len() && d.starts_with(t.as_str()) {
-                                *t = d;
+                            // the block was stored with leading whitespace trimmed, so compare the same way
+                            let full = d.trim_start();
+                            if done && full.len() >= t.len() && full.starts_with(t.as_str()) {
+                                *t = full.to_string();
                             } else {
                                 t.push_str(&d);
                             }
@@ -554,6 +556,19 @@ mod tests {
             json!({"text_delta": "one piece"}),
         ));
         assert_eq!(texts(&a), ["one piece"]);
+    }
+
+    #[test]
+    fn a_closing_event_with_leading_whitespace_does_not_double_it() {
+        let mut a = app();
+        for (st, d) in [
+            ("ACTIVE", "\n"),
+            ("ACTIVE", "Hello"),
+            ("DONE", "\nHello world"),
+        ] {
+            a.agev(step(1, "agent_response", st, json!({ "text_delta": d })));
+        }
+        assert_eq!(texts(&a), ["Hello world"]);
     }
 
     #[test]

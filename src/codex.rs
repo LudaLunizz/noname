@@ -175,11 +175,7 @@ impl App {
         a.cwd = {
             let c = std::env::current_dir()?.to_string_lossy().to_string();
             let h = crate::sys::home();
-            if !h.is_empty() && c.starts_with(&h) {
-                format!("~{}", &c[h.len()..])
-            } else {
-                c
-            }
+            crate::sys::tilde(&c, &h).unwrap_or(c)
         };
         a.br = Command::new("git")
             .args(["branch", "--show-current"])
