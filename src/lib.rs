@@ -2009,6 +2009,22 @@ impl App {
         j
     }
 
+    /// Start of the space-separated word before the cursor (Ctrl+W); a paste or image token goes as one.
+    fn ww(&self) -> usize {
+        let cs: Vec<char> = self.inp.chars().collect();
+        let mut j = self.cur;
+        while j > 0 && cs[j - 1] == ' ' {
+            j -= 1
+        }
+        if let Some(o) = tokend(&cs[..j]) {
+            return o;
+        }
+        while j > 0 && cs[j - 1] != ' ' {
+            j -= 1
+        }
+        j
+    }
+
     fn wr(&self) -> usize {
         let cs: Vec<char> = self.inp.chars().collect();
         let n = cs.len();
@@ -2351,10 +2367,16 @@ impl App {
             .iter()
             .map(|(v, d, ds, _)| (d.clone(), one_line(ds, 60), v.clone()))
             .collect();
+        // exact id first: "claude-opus-5" is a prefix of "claude-opus-5-5", listed earlier
         let sel = self
             .models
             .iter()
-            .position(|m| m.0 == cur || m.0.starts_with(cur) || cur.starts_with(&m.0))
+            .position(|m| m.0 == cur)
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .position(|m| m.0.starts_with(cur) || cur.starts_with(&m.0))
+            })
             .unwrap_or(0);
         self.pk = Some(Pk {
             kind: 0,
@@ -3318,17 +3340,8 @@ impl App {
             KeyCode::Char('b') if k.modifiers.contains(Km::ALT) => self.cur = self.wl(),
             KeyCode::Char('f') if k.modifiers.contains(Km::ALT) => self.cur = self.wr(),
             KeyCode::Char('w') if ct => {
-                let cs: Vec<char> = self.inp.chars().collect();
-                let mut j = self.cur;
-                while j > 0 && cs[j - 1] == ' ' {
-                    j -= 1
-                }
-                while j > 0 && cs[j - 1] != ' ' {
-                    j -= 1
-                }
-                let s: String = cs[..j].iter().chain(cs[self.cur..].iter()).collect();
-                self.inp = s;
-                self.cur = j
+                let j = self.ww();
+                self.cut(j, self.cur)
             }
             KeyCode::BackTab => {
                 self.mode = self.nextmode();
@@ -3795,10 +3808,28 @@ const KW: [&str; 16] = [
     "match", "return", "as",
 ];
 
+/// Byte index of a `//` comment that is not inside a string literal.
+fn cmt_at(s: &str) -> Option<usize> {
+    let mut q = false;
+    let mut esc = false;
+    for (i, c) in s.char_indices() {
+        if esc {
+            esc = false
+        } else if q && c == '\\' {
+            esc = true
+        } else if c == '"' {
+            q = !q
+        } else if !q && s[i..].starts_with("//") {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// Syntax-highlights one line of code into spans.
 pub fn hl(s: &str, m: &Md) -> Vec<Span<'static>> {
     let mut v = vec![];
-    let (code, cmt) = match s.find("//") {
+    let (code, cmt) = match cmt_at(s) {
         Some(i) => (&s[..i], Some(&s[i..])),
         None => (s, None),
     };
@@ -5241,6 +5272,42 @@ impl App {
                 self.put(&t);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod five_fix_tests {
+    use super::*;
+
+    #[test]
+    fn model_picker_marks_the_exact_model() {
+        let mut a = App::new();
+        for (i, (id, _)) in MID_ALL.iter().enumerate() {
+            a.model = i;
+            a.modelpicker();
+            let p = a.pk.as_ref().unwrap();
+            assert_eq!(p.items[p.sel].2, *id);
+        }
+    }
+
+    #[test]
+    fn ctrl_w_takes_a_token_whole() {
+        let mut a = App::new();
+        for tok in ["[image #2]", "[\u{2060}pasted #1 +5 lines]"] {
+            a.inp = format!("see {tok} ");
+            a.cur = a.inp.chars().count();
+            a.key(KeyEvent::new(KeyCode::Char('w'), Km::CONTROL));
+            assert_eq!(a.inp, "see ");
+            a.key(KeyEvent::new(KeyCode::Char('w'), Km::CONTROL));
+            assert_eq!(a.inp, "");
+        }
+    }
+
+    #[test]
+    fn slashes_in_strings_are_not_comments() {
+        assert_eq!(cmt_at(r#"let u = "https://x.com"; // c"#), Some(25));
+        assert_eq!(cmt_at(r#"let u = "a\"//b";"#), None);
+        assert_eq!(cmt_at("x // y"), Some(2));
     }
 }
 

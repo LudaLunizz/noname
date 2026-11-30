@@ -290,12 +290,24 @@ fn memory_files(cwd: &str) -> Vec<String> {
         .ok()
         .filter(|x| !x.is_empty())
         .unwrap_or_else(|| format!("{home}/.claude"));
+    memory_files_in(cwd, &home, &cfg)
+}
+
+fn memory_files_in(cwd: &str, home: &str, cfg: &str) -> Vec<String> {
+    // the live view keeps the folder as "~/…"; walk the real path
+    let cwd = match cwd.strip_prefix('~') {
+        Some(r) if !home.is_empty() && (r.is_empty() || r.starts_with(['/', '\\'])) => {
+            format!("{home}{r}")
+        }
+        _ => cwd.to_string(),
+    };
+    let cwd = cwd.as_str();
     let mut v = vec![];
     let mut add = |p: String| {
         if std::path::Path::new(&p).is_file() {
             let r = if let Some(x) = p.strip_prefix(&format!("{cwd}/")) {
                 x.to_string()
-            } else if let Some(x) = p.strip_prefix(&home).filter(|_| !home.is_empty()) {
+            } else if let Some(x) = p.strip_prefix(home).filter(|_| !home.is_empty()) {
                 format!("~{x}")
             } else {
                 p
@@ -986,6 +998,19 @@ pub(crate) fn stats_lines(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn memory_files_follow_a_tilde_folder() {
+        let home = std::env::temp_dir().join(format!("nn-mem-{}", std::process::id()));
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(home.join("CLAUDE.md"), "x").unwrap();
+        std::fs::write(proj.join("CLAUDE.md"), "x").unwrap();
+        let h = home.to_string_lossy().to_string();
+        let v = memory_files_in("~/proj", &h, &format!("{h}/.claude"));
+        std::fs::remove_dir_all(&home).ok();
+        assert_eq!(v, ["~/CLAUDE.md", "CLAUDE.md"]);
+    }
 
     #[test]
     fn tabs_by_command() {
