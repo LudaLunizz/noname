@@ -512,7 +512,7 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
         let Ok(txt) = std::fs::read_to_string(&f) else {
             continue;
         };
-        let sub = f.to_string_lossy().contains("/subagents/");
+        let sub = f.components().any(|c| c.as_os_str() == "subagents");
         let sid = f
             .file_stem()
             .map(|x| x.to_string_lossy().to_string())
