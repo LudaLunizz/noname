@@ -1559,8 +1559,80 @@ impl V for V1 {
                 let page: &[(char, String)] = p.pages.get(p.tab).map_or(&[], |x| x.as_slice());
                 let hh = (ar.height as usize * 2 / 3).clamp(6, 30);
                 for (c, l) in page.iter().skip(p.off).take(hh) {
+                    match c {
+                        // a row of buttons (`b`) or of dot separated names (`d`); the picked one starts with `*`
+                        'b' | 'd' => {
+                            let mut sp = vec![pad(2)];
+                            for (i, n) in l.split('\t').enumerate() {
+                                let (on, n) = match n.strip_prefix('*') {
+                                    Some(x) => (true, x),
+                                    None => (false, n),
+                                };
+                                if i > 0 {
+                                    sp.push(Span::styled(
+                                        if *c == 'd' { " · " } else { " " },
+                                        st(FA()),
+                                    ));
+                                }
+                                let txt = if *c == 'b' {
+                                    format!(" {n} ")
+                                } else {
+                                    n.to_string()
+                                };
+                                sp.push(match (on, *c) {
+                                    (true, 'b') => Span::styled(txt, st(WH()).bold().reversed()),
+                                    (true, _) => Span::styled(txt, st(LI()).bold()),
+                                    _ => Span::styled(txt, st(MU())),
+                                });
+                            }
+                            extra.push(Line::from(sp));
+                            continue;
+                        }
+                        // the year heat map: 4 label characters, then one cell per week; the oldest weeks drop out when narrow
+                        'x' | 'z' => {
+                            let cells: Vec<char> = l.chars().skip(4).collect();
+                            let room = w.saturating_sub(8).max(8);
+                            let cut = cells.len().saturating_sub(room);
+                            let mut sp = vec![
+                                pad(2),
+                                Span::styled(l.chars().take(4).collect::<String>(), st(MU())),
+                            ];
+                            for ch in cells.iter().skip(cut) {
+                                sp.push(match (*c, *ch) {
+                                    ('z', ch) => Span::styled(ch.to_string(), st(MU())),
+                                    (_, '.') => Span::styled("·", st(FA())),
+                                    (_, ' ') => Span::raw(" "),
+                                    (_, n) => Span::styled(
+                                        "█",
+                                        st(noname::heat(
+                                            n.to_digit(10)
+                                                .and_then(|d| u8::try_from(d).ok())
+                                                .unwrap_or(1),
+                                        )),
+                                    ),
+                                });
+                            }
+                            extra.push(Line::from(sp));
+                            continue;
+                        }
+                        'l' => {
+                            let mut sp = vec![pad(2), Span::styled("Less ", st(MU()))];
+                            for n in 0..5u8 {
+                                sp.push(if n == 0 {
+                                    Span::styled("· ", st(FA()))
+                                } else {
+                                    Span::styled("█ ", st(noname::heat(n)))
+                                });
+                            }
+                            sp.push(Span::styled("More", st(MU())));
+                            extra.push(Line::from(sp));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let s = match c {
                         'h' => st(L2()).bold(),
+                        'i' => st(L2()),
                         'w' => st(WH()),
                         'g' => st(GR()),
                         'y' => st(PK()),
@@ -1580,7 +1652,14 @@ impl V for V1 {
                     String::new()
                 };
                 extra.push(Line::from(Span::styled(
-                    format!("  ←/→ tab  ·  ↑↓ scroll  ·  esc close{more}"),
+                    format!(
+                        "  ←/→ tab  ·  ↑↓ scroll{}  ·  esc close{more}",
+                        if p.tab == 3 {
+                            "  ·  r range  ·  v view"
+                        } else {
+                            ""
+                        }
+                    ),
                     st(FA()),
                 )));
             } else if p.kind == 4 {

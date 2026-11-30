@@ -1094,7 +1094,7 @@ impl App {
     }
 
     /// Fills the Status, Config and Stats tabs of the open settings panel from what Claude answered so far.
-    fn spages(&mut self) {
+    pub(crate) fn spages(&mut self) {
         if self.pk.as_ref().is_none_or(|k| k.kind != 5) {
             return;
         }
@@ -1119,15 +1119,34 @@ impl App {
             .ok()
             .filter(|x| !x.is_empty())
             .unwrap_or_else(|| format!("{home}/.claude"));
-        let st: Value = std::fs::read_to_string(format!("{dir}/stats-cache.json"))
-            .ok()
-            .and_then(|x| serde_json::from_str(&x).ok())
-            .unwrap_or(Value::Null);
-        let today = std::time::SystemTime::now()
+        let tz = crate::sys::utc_offset();
+        let today = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64 / 86_400)
-            .unwrap_or(0);
-        let stats = crate::usage::stats_lines(&st, today, mnm);
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+            + tz)
+            .div_euclid(86_400);
+        // Claude Code's cache plus the days after its last count, read once per opening of the panel
+        if self.pk.as_ref().is_some_and(|k| k.st.is_null()) {
+            let st: Value = std::fs::read_to_string(format!("{dir}/stats-cache.json"))
+                .ok()
+                .and_then(|x| serde_json::from_str(&x).ok())
+                .unwrap_or(Value::Null);
+            let after = st["lastComputedDate"]
+                .as_str()
+                .and_then(crate::usage::day_of)
+                .unwrap_or(today - 1)
+                .min(today - 1);
+            let lv = crate::usage::live(&dir, after, tz);
+            let all = crate::usage::merge(&st, &lv, today);
+            if let Some(k) = &mut self.pk {
+                k.st = all;
+            }
+        }
+        let (range, view) = self.pk.as_ref().map_or((0, 0), |k| (k.range, k.view));
+        let stats = self.pk.as_ref().map_or(vec![], |k| {
+            crate::usage::stats_lines(&k.st, today, mnm, range, view)
+        });
         if let Some(k) = &mut self.pk {
             k.pages[0] = status;
             k.pages[1] = config;

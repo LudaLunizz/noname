@@ -776,6 +776,12 @@ pub struct Pk {
     pub tab: usize,
     /// Settings panel (kind 5): the lines of each tab as (colour code, text).
     pub pages: Vec<Vec<(char, String)>>,
+    /// Settings panel, Stats tab: Claude Code's stats plus the days after its last count (null until read).
+    pub st: serde_json::Value,
+    /// Settings panel, Stats tab: the date range, an index into `usage::RANGES`.
+    pub range: usize,
+    /// Settings panel, Stats tab: Overview (0) or Models (1).
+    pub view: usize,
 }
 
 /// A background task: shell, monitor, agent or workflow.
@@ -2243,6 +2249,7 @@ impl App {
         let Some(p) = &mut self.pk else { return };
         let n = p.items.len();
         if p.kind == 5 {
+            let mut redo = false;
             let h = p.pages.get(p.tab).map_or(0, |x| x.len());
             let n = usage::TABS.len();
             match k.code {
@@ -2261,7 +2268,21 @@ impl App {
                 KeyCode::PageDown | KeyCode::Char(' ') => {
                     p.off = (p.off + 10).min(h.saturating_sub(1))
                 }
+                // the Stats tab: r cycles the date range, v switches between Overview and Models
+                KeyCode::Char('r') if p.tab == 3 => {
+                    p.range = (p.range + 1) % usage::RANGES.len();
+                    p.off = 0;
+                    redo = true;
+                }
+                KeyCode::Char('v') if p.tab == 3 => {
+                    p.view = (p.view + 1) % usage::VIEWS.len();
+                    p.off = 0;
+                    redo = true;
+                }
                 _ => {}
+            }
+            if redo {
+                self.spages();
             }
             return;
         }
@@ -4231,6 +4252,20 @@ pub fn setcur(f: &mut Frame, a: &App, x: u16, y: u16) {
 /// Style with foreground colour `c`.
 pub fn st(c: Color) -> Style {
     Style::new().fg(c)
+}
+
+/// A heat map colour: the accent colour faded into the background, `n` from 1 (faint) to 4 (full).
+pub fn heat(n: u8) -> Color {
+    match (pal::LI(), pal::BASE()) {
+        (Color::Rgb(r, g, b), Color::Rgb(r0, g0, b0)) => {
+            let k = [0u16, 30, 52, 76, 100][usize::from(n.min(4))];
+            let mix = |a: u8, z: u8| {
+                u8::try_from((u16::from(a) * k + u16::from(z) * (100 - k)) / 100).unwrap_or(255)
+            };
+            Color::Rgb(mix(r, r0), mix(g, g0), mix(b, b0))
+        }
+        (c, _) => c,
+    }
 }
 
 /// A screen of the interface: it draws a frame from the app state and can handle keys.

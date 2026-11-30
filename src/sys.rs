@@ -835,6 +835,25 @@ fn detach(c: &mut Command) {
     }
 }
 
+/// Seconds that local time is ahead of UTC right now (0 where it cannot be found).
+pub fn utc_offset() -> i64 {
+    #[cfg(unix)]
+    // SAFETY: `t` and `tm` are valid for the call; an all-zero libc::tm is a valid value, and
+    // localtime_r (unlike localtime) writes only into the buffer we pass.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        // c_long here, i32 on some targets
+        #[allow(clippy::useless_conversion)]
+        i64::from(tm.tm_gmtoff)
+    }
+    #[cfg(windows)]
+    {
+        0
+    }
+}
+
 /// The current local month, counted from 0 (January) to 11 (December).
 pub fn month() -> i32 {
     #[cfg(unix)]
