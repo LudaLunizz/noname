@@ -454,6 +454,20 @@ fn strip(s: &str) -> String {
                         break;
                     }
                 }
+            } else if it.peek() == Some(&']') {
+                // OSC (hyperlink, title): runs to BEL or ESC \
+                it.next();
+                while let Some(n) = it.next() {
+                    if n == '\x07' {
+                        break;
+                    }
+                    if n == '\x1b' {
+                        if it.peek() == Some(&'\\') {
+                            it.next();
+                        }
+                        break;
+                    }
+                }
             } else {
                 it.next();
             }
@@ -3481,5 +3495,20 @@ mod queue_tests {
         a.lstop();
         assert!(!a.busy);
         let _ = sent(a, cat);
+    }
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::strip;
+
+    #[test]
+    fn osc_sequences_are_removed_whole() {
+        assert_eq!(
+            strip("a\x1b]8;;https://x.y\x1b\\link\x1b]8;;\x1b\\ b"),
+            "alink b"
+        );
+        assert_eq!(strip("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(strip("\x1b[1mbold\x1b[0m"), "bold");
     }
 }
