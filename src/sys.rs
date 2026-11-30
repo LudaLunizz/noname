@@ -34,6 +34,12 @@ pub(crate) fn save(p: impl AsRef<std::path::Path>, b: impl AsRef<[u8]>) -> std::
     r
 }
 
+/// Shortens `p` to `~…` when it is the home folder `h` or inside it (never at a partial name such as `/home/al` in `/home/alice`).
+pub fn tilde(p: &str, h: &str) -> Option<String> {
+    let r = p.strip_prefix(h).filter(|_| !h.is_empty())?;
+    (r.is_empty() || r.starts_with(['/', '\\'])).then(|| format!("~{r}"))
+}
+
 /// The home folder from `HOME` or `USERPROFILE`, or an empty string when neither is set.
 pub fn home() -> String {
     std::env::var("HOME")
@@ -1195,6 +1201,18 @@ pub fn opacity_back() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilde_only_at_a_folder_boundary() {
+        assert_eq!(tilde("/home/al", "/home/al").as_deref(), Some("~"));
+        assert_eq!(tilde("/home/al/x", "/home/al").as_deref(), Some("~/x"));
+        assert_eq!(tilde("/home/alice/x", "/home/al"), None);
+        assert_eq!(tilde("/x", ""), None);
+        assert_eq!(
+            tilde(r"C:\Users\al\x", r"C:\Users\al").as_deref(),
+            Some(r"~\x")
+        );
+    }
 
     #[test]
     fn temp_files_are_private_and_fresh() {
