@@ -473,7 +473,8 @@ impl Run {
 
 pub(crate) enum Se {
     Ev(Value),
-    Done,
+    Done(Value),
+    Out(String),
     Ask(String),
     Fail(String),
 }
@@ -497,6 +498,59 @@ pub(crate) struct Sess {
     sd: Option<Instant>,
     dlg: Option<(u8, Instant)>,
     dead: bool,
+    pend: Option<(Vec<PathBuf>, String)>,
+    nimg: usize,
+    sl: Option<Instant>,
+    act: bool,
+    t0: Instant,
+    us: Vec<(String, Value)>,
+    pub(crate) tok: u64,
+}
+
+fn tagged(s: &str, t: &str) -> Option<String> {
+    let a = format!("<{t}>");
+    let i = s.find(&a)? + a.len();
+    let j = s[i..].find(&format!("</{t}>")).map_or(s.len(), |j| i + j);
+    Some(s[i..j].to_string())
+}
+
+fn idle(sc: &str) -> bool {
+    dialog(sc).is_none()
+        && sc
+            .lines()
+            .any(|l| l.trim_start().starts_with('❯') && !l.contains(". "))
+        && sc.contains("shift+tab")
+}
+
+fn sum(us: &[(String, Value)]) -> Value {
+    let mut o = serde_json::Map::new();
+    for k in [
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ] {
+        let n: u64 = us.iter().map(|u| u.1[k].as_u64().unwrap_or(0)).sum();
+        o.insert(k.into(), n.into());
+    }
+    Value::Object(o)
+}
+
+fn slash(t: &str) -> Option<Instant> {
+    let t = t.trim_start();
+    (t.starts_with('/') && !t.starts_with("//") && !t[1..].starts_with(char::is_whitespace))
+        .then(Instant::now)
+}
+
+fn save(dir: &std::path::Path, n: &mut usize, imgs: &[(&str, &[u8])]) -> io::Result<Vec<PathBuf>> {
+    let mut v = vec![];
+    for (m, b) in imgs {
+        *n += 1;
+        let f = dir.join(format!("image-{n}.{}", crate::img::ext(m)));
+        std::fs::write(&f, b)?;
+        v.push(f);
+    }
+    Ok(v)
 }
 
 #[cfg(unix)]
@@ -506,6 +560,7 @@ impl Sess {
         flags: &[String],
         cwd: &str,
         first: &str,
+        imgs: &[(&str, &[u8])],
     ) -> io::Result<Sess> {
         let id = resume.map(str::to_string).unwrap_or_else(uuid);
         let dir =
@@ -523,7 +578,13 @@ impl Sess {
             id.clone(),
         ];
         a.extend(flags.iter().cloned());
-        a.extend(["--".into(), first.into()]);
+        let mut nimg = 0;
+        let pend = if imgs.is_empty() {
+            a.extend(["--".into(), first.into()]);
+            None
+        } else {
+            Some((save(&dir, &mut nimg, imgs)?, first.to_string()))
+        };
         let tr = PathBuf::from(format!("{}/{id}.jsonl", crate::live::pdir_pub(cwd)));
         let pos = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
         let (ch, m, ps) = pty(&a, cwd, &sig)?;
@@ -546,6 +607,13 @@ impl Sess {
             sd: None,
             dlg: None,
             dead: false,
+            pend,
+            nimg,
+            sl: slash(first),
+            act: false,
+            t0: Instant::now(),
+            us: vec![],
+            tok: 0,
         })
     }
 
@@ -555,20 +623,45 @@ impl Sess {
         let _ = self.w.flush();
     }
 
-    pub(crate) fn send(&mut self, t: &str) {
+    pub(crate) fn send(&mut self, t: &str, imgs: &[(&str, &[u8])]) {
         let _ = std::fs::remove_file(&self.sig);
         self.sd = None;
         self.busy = true;
-        let t = t.replace("\x1b[201~", "");
-        self.put(format!("\x1b[200~{t}\x1b[201~").as_bytes());
-        if let Ok(mut w) = self.w.try_clone() {
-            std::thread::spawn(move || {
-                use std::io::Write;
-                std::thread::sleep(Duration::from_millis(250));
-                let _ = w.write_all(b"\r");
-                let _ = w.flush();
-            });
+        self.act = false;
+        self.t0 = Instant::now();
+        self.us.clear();
+        self.sl = slash(t);
+        let fs = save(&self.dir, &mut self.nimg, imgs).unwrap_or_default();
+        self.typein(&fs, t);
+    }
+
+    fn typein(&mut self, fs: &[PathBuf], t: &str) {
+        let clean = |x: &str| x.replace("\x1b[201~", "");
+        let mut b = vec![];
+        for f in fs {
+            b.push(format!("\x1b[200~{}\x1b[201~", clean(&f.to_string_lossy())));
         }
+        let t = if fs.is_empty() {
+            clean(t)
+        } else {
+            format!(" {}", clean(t))
+        };
+        b.push(format!("\x1b[200~{t}\x1b[201~"));
+        let Ok(mut w) = self.w.try_clone() else {
+            return;
+        };
+        let gap = if fs.is_empty() { 0 } else { 300 };
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for p in b {
+                let _ = w.write_all(p.as_bytes());
+                let _ = w.flush();
+                std::thread::sleep(Duration::from_millis(gap));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = w.write_all(b"\r");
+            let _ = w.flush();
+        });
     }
 
     pub(crate) fn key(&mut self, t: &str) {
@@ -594,6 +687,17 @@ impl Sess {
             .lock()
             .map(|p| p.screen().contents())
             .unwrap_or_default()
+    }
+
+    fn end(&mut self, out: &mut Vec<Se>) {
+        self.sd = None;
+        self.sl = None;
+        self.busy = false;
+        self.ask = false;
+        self.turns += 1;
+        let ms = self.t0.elapsed().as_millis() as u64;
+        out.push(Se::Done(json!({"usage": sum(&self.us), "duration_ms": ms})));
+        self.us.clear();
     }
 
     fn tail(&self, n: usize) -> String {
@@ -629,7 +733,37 @@ impl Sess {
                 continue;
             }
             match v["type"].as_str().unwrap_or("") {
-                "assistant" => out.push(Se::Ev(v)),
+                "assistant" => {
+                    self.act = true;
+                    let u = &v["message"]["usage"];
+                    if u.is_object() {
+                        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
+                        match self.us.iter_mut().find(|x| x.0 == id) {
+                            Some(x) => x.1 = u.clone(),
+                            None => self.us.push((id, u.clone())),
+                        }
+                        let n = |k: &str| u[k].as_u64().unwrap_or(0);
+                        self.tok = n("input_tokens")
+                            + n("cache_creation_input_tokens")
+                            + n("cache_read_input_tokens")
+                            + n("output_tokens");
+                    }
+                    out.push(Se::Ev(v))
+                }
+                "system" if v["subtype"] == "local_command" => {
+                    let c = v["content"].as_str().unwrap_or("");
+                    let o = tagged(c, "local-command-stdout")
+                        .or_else(|| tagged(c, "local-command-stderr"));
+                    if let Some(o) = o {
+                        let o = crate::live::strip_pub(&o).trim().to_string();
+                        if !o.is_empty() {
+                            out.push(Se::Out(o));
+                        }
+                        if self.sl.is_some() && !self.act {
+                            self.end(out);
+                        }
+                    }
+                }
                 "user" => {
                     let tr = v["message"]["content"]
                         .as_array()
@@ -654,21 +788,43 @@ impl Sess {
         self.lp = Instant::now();
         let stop = self.sig.exists();
         self.read(&mut out);
+        if stop && !self.busy {
+            let _ = std::fs::remove_file(&self.sig);
+        }
         if stop && self.busy {
             let sd = *self.sd.get_or_insert_with(Instant::now);
             if sd.elapsed().as_millis() >= 400 {
                 self.read(&mut out);
                 let _ = std::fs::remove_file(&self.sig);
-                self.sd = None;
-                self.busy = false;
-                self.ask = false;
-                self.turns += 1;
-                out.push(Se::Done);
+                self.end(&mut out);
             }
             return out;
         }
-        if stop && !self.busy {
-            let _ = std::fs::remove_file(&self.sig);
+        if self.pend.is_some() && idle(&self.screen()) {
+            if let Some((fs, t)) = self.pend.take() {
+                self.t0 = Instant::now();
+                self.sl = slash(&t);
+                self.typein(&fs, &t);
+            }
+            return out;
+        }
+        if let Some(t) = self.sl
+            && self.busy
+            && !self.act
+            && self.pend.is_none()
+        {
+            let sc = self.screen();
+            let e = t.elapsed();
+            if e >= Duration::from_millis(1500) && sc.contains("Esc to close") {
+                out.push(Se::Out(self.tail(24)));
+                self.put(b"\x1b");
+                self.end(&mut out);
+                return out;
+            }
+            if e >= Duration::from_secs(4) && idle(&sc) && !sc.contains("esc to interrupt") {
+                self.end(&mut out);
+                return out;
+            }
         }
         let sc = self.screen();
         let d = dialog(&sc);
@@ -748,6 +904,39 @@ mod tests {
         assert_eq!(dialog(c), Some(0));
         let old = format!("Do you want to proceed?\n{}❯ 1. Yes", "line\n".repeat(30));
         assert_eq!(dialog(&old), None);
+    }
+
+    #[test]
+    fn slash_only_for_commands() {
+        assert!(slash("/context").is_some());
+        assert!(slash("  /model sonnet").is_some());
+        assert!(slash("/ not a command").is_none());
+        assert!(slash("//x").is_none());
+        assert!(slash("hi /x").is_none());
+    }
+
+    #[test]
+    fn tagged_reads_command_output() {
+        let c = "<local-command-stdout>hi\nthere</local-command-stdout>";
+        assert_eq!(
+            tagged(c, "local-command-stdout").as_deref(),
+            Some("hi\nthere")
+        );
+        assert_eq!(tagged(c, "local-command-stderr"), None);
+    }
+
+    #[test]
+    fn sum_adds_usage() {
+        let u = vec![
+            ("a".into(), json!({"input_tokens": 3, "output_tokens": 1})),
+            (
+                "b".into(),
+                json!({"input_tokens": 2, "cache_read_input_tokens": 9}),
+            ),
+        ];
+        let s = sum(&u);
+        assert_eq!(s["input_tokens"], 5);
+        assert_eq!(s["cache_read_input_tokens"], 9);
     }
 
     #[test]

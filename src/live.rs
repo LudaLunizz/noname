@@ -36,6 +36,8 @@ pub(crate) struct Lv {
     cms: Vec<Cmr>,
     #[cfg(unix)]
     cs: Option<crate::cm::Sess>,
+    #[cfg_attr(windows, allow(dead_code))]
+    cre: bool,
 }
 
 struct Cmr {
@@ -436,6 +438,29 @@ fn one(s: &str, n: usize) -> String {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+fn noimg(s: &str) -> String {
+    let mut o = String::new();
+    let mut r = s;
+    while let Some(i) = r.find("[image #") {
+        o.push_str(&r[..i]);
+        match imgtok(&r[i..]) {
+            Some((_, l)) => r = &r[i + l..],
+            None => {
+                o.push('[');
+                r = &r[i + 1..];
+            }
+        }
+    }
+    o.push_str(r);
+    o.trim().to_string()
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn strip_pub(s: &str) -> String {
+    strip(s)
+}
+
 fn strip(s: &str) -> String {
     let mut o = String::new();
     let mut it = s.chars().peekable();
@@ -564,6 +589,7 @@ impl App {
         if let Some(l) = &mut self.lv {
             // /clear and resume restart claude with these args, so they must carry the new model
             l.args = with_model(&l.args, v);
+            l.cre = true;
             self.ctrl("mdl", json!({"subtype": "set_model", "model": v}));
         }
         self.toast(format!("model  {d}"));
@@ -577,6 +603,9 @@ impl App {
 
     pub(crate) fn seteffort(&mut self, v: &str) {
         self.effs = v.to_string();
+        if let Some(l) = &mut self.lv {
+            l.cre = true;
+        }
         if self.lv.is_some() {
             self.ctrl(
                 "eff",
@@ -959,6 +988,7 @@ impl App {
             cms: vec![],
             #[cfg(unix)]
             cs: None,
+            cre: false,
         });
         a.ctrl("init", init());
         let ar = a.lv.as_ref().map(|l| l.args.clone()).unwrap_or_default();
@@ -1268,6 +1298,8 @@ impl App {
                     ..Default::default()
                 });
             }
+            #[cfg(unix)]
+            "rename" if !arg.trim().is_empty() && self.code_on() => self.cmslash(r),
             "rename" if !arg.trim().is_empty() => {
                 let t = arg.trim().to_string();
                 self.ctrl(
@@ -1287,6 +1319,8 @@ impl App {
                 }
             }
             "resume" => self.lresume(arg.trim()),
+            #[cfg(unix)]
+            _ if self.code_on() => self.cmslash(r),
             _ => {
                 if !self.revive() {
                     return;
@@ -1324,6 +1358,10 @@ impl App {
         ]);
         if !sid.is_empty() {
             c.args(["--resume", &sid, "--fork-session"]);
+            c.args([
+                "--settings".to_string(),
+                json!({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}).to_string(),
+            ]);
         }
         c.arg(format!(
             "Side question, answer briefly in 1-3 sentences without tools: {q}"
@@ -1540,6 +1578,7 @@ impl App {
         }
         if let Some(l) = &mut self.lv {
             l.args = with_mode(&l.args, m);
+            l.cre = true;
         }
         self.ctrl("pm", json!({"subtype": "set_permission_mode", "mode": m}));
     }
@@ -1702,13 +1741,41 @@ impl App {
             self.bs.push(B::Sys(format!("answered  {}", s.trim())));
             return;
         }
+        let im: Vec<(&'static str, Vec<u8>)> = self
+            .content(&s)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(m, b)| (m, b.to_vec()))
+            .collect();
+        let mut txt = self.expand(&s);
+        if !im.is_empty() {
+            txt = noimg(&txt);
+        }
+        self.bs.push(B::U(s, self.clock()));
+        self.cmsend(&txt, &im);
+    }
+
+    #[cfg(unix)]
+    fn cmslash(&mut self, r: &str) {
+        if let Some(c) = self.lv.as_ref().and_then(|l| l.cs.as_ref())
+            && c.busy
+        {
+            self.toast("code mode is busy, try again when the turn is done");
+            return;
+        }
+        self.bs.push(B::Sys(format!("/{r}")));
+        self.cmsend(&format!("/{r}"), &[]);
+    }
+
+    #[cfg(unix)]
+    fn cmsend(&mut self, txt: &str, im: &[(&'static str, Vec<u8>)]) {
         if !self.busy {
             self.t0 = self.t;
         }
-        self.bs.push(B::U(s.clone(), self.clock()));
+        let im: Vec<(&str, &[u8])> = im.iter().map(|(m, b)| (*m, b.as_slice())).collect();
         let w = self.d7;
-        let txt = self.expand(&s);
         let mode = PM[self.mode];
+        let effs = self.effs.clone();
         let cwd = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
@@ -1716,22 +1783,30 @@ impl App {
         let Some(l) = &mut self.lv else { return };
         l.tb = n;
         l.w0 = w;
+        if l.cre && l.cs.as_ref().is_some_and(|c| !c.busy) {
+            l.cs = None;
+        }
         if let Some(c) = &mut l.cs {
-            c.send(&txt);
+            c.send(txt, &im);
             self.busy = true;
             self.sb = None;
             return;
         }
+        l.cre = false;
         let mut f: Vec<String> = vec!["--permission-mode".into(), mode.into()];
-        for k in ["--model", "--effort"] {
-            if let Some(v) = fval(&l.args, &[k]).filter(|v| !v.is_empty()) {
-                f.extend([k.into(), v]);
-            }
+        if let Some(v) = fval(&l.args, &["--model"]).filter(|v| !v.is_empty()) {
+            f.extend(["--model".into(), v]);
+        }
+        let ef = Some(effs)
+            .filter(|v| EFF.contains(&v.as_str()))
+            .or_else(|| fval(&l.args, &["--effort"]).filter(|v| !v.is_empty()));
+        if let Some(v) = ef {
+            f.extend(["--effort".into(), v]);
         }
         let old = Some(l.sid.clone()).filter(|x| {
             !x.is_empty() && std::path::Path::new(&format!("{}/{x}.jsonl", pdir(&cwd))).exists()
         });
-        match crate::cm::Sess::start(old.as_deref(), &f, &cwd, &txt) {
+        match crate::cm::Sess::start(old.as_deref(), &f, &cwd, txt, &im) {
             Ok(c) => {
                 l.sid = c.id.clone();
                 l.cs = Some(c);
@@ -1773,7 +1848,14 @@ impl App {
                     }
                     self.ev(v);
                 }
-                crate::cm::Se::Done => self.ev(json!({"type": "result", "result": ""})),
+                crate::cm::Se::Done(mut v) => {
+                    v["type"] = "result".into();
+                    v["result"] = "".into();
+                    self.ev(v);
+                }
+                crate::cm::Se::Out(t) => self
+                    .bs
+                    .push(B::T(format!("```\n{}\n```", t.replace("```", "'''")))),
                 crate::cm::Se::Ask(t) => self.bs.push(B::Sys(format!(
                     "code mode is asking for permission, answer with the option number or n:\n{t}"
                 ))),
@@ -2726,6 +2808,13 @@ impl App {
                 } else if id.starts_with("ctx") {
                     let t = p["totalTokens"].as_f64().unwrap_or(0.0);
                     let m = p["maxTokens"].as_f64().unwrap_or(0.0);
+                    #[cfg(unix)]
+                    let t = self
+                        .lv
+                        .as_ref()
+                        .and_then(|l| l.cs.as_ref())
+                        .filter(|c| c.tok > 0 && codemode())
+                        .map_or(t, |c| c.tok as f64);
                     if m > 0.0 {
                         self.ctx = (t / m * 100.0) as f32;
                     }
@@ -2813,14 +2902,21 @@ impl App {
                 let (c0, w0) = self.lv.as_ref().map(|l| (l.c0, l.w0)).unwrap_or((0.0, 0.0));
                 let dw = if w0 >= 0.0 { self.d7 - w0 } else { 0.0 };
                 if tok + cached > 0 {
-                    let mut r = rcfmt(secs, tok, cached, (tot - c0).max(0.0), dw);
+                    let usd = if e["total_cost_usd"].is_null() {
+                        -1.0
+                    } else {
+                        (tot - c0).max(0.0)
+                    };
+                    let mut r = rcfmt(secs, tok, cached, usd, dw);
                     let ne = self.tedits();
                     if ne > 0 {
                         r += &format!("  ·  {ne} edit{}", if ne == 1 { "" } else { "s" });
                     }
                     self.bs.push(B::Rc(r, self.t.max(1)));
                 }
-                if let Some(l) = &mut self.lv {
+                if let Some(l) = &mut self.lv
+                    && tot > 0.0
+                {
                     l.c0 = tot;
                 }
                 self.ctrl("ctx", json!({"subtype": "get_context_usage"}));
@@ -3021,6 +3117,7 @@ impl App {
             cms: vec![],
             #[cfg(unix)]
             cs: None,
+            cre: false,
         });
         self.bs.truncate(i);
         self.ask = None;
@@ -3305,6 +3402,13 @@ mod arg_tests {
     }
 
     #[test]
+    fn noimg_drops_image_tokens() {
+        assert_eq!(noimg("[image #1]  what is this?"), "what is this?");
+        assert_eq!(noimg("a [image #2] b\nc"), "a  b\nc");
+        assert_eq!(noimg("[image #x] keep"), "[image #x] keep");
+    }
+
+    #[test]
     fn fval_reads_both_forms() {
         let r = ["-r", "--resume"];
         assert_eq!(fval(&s(&["--resume=abc"]), &r).as_deref(), Some("abc"));
@@ -3398,6 +3502,7 @@ mod queue_tests {
             cms: vec![],
             #[cfg(unix)]
             cs: None,
+            cre: false,
         });
         (a, cat)
     }

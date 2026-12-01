@@ -5665,7 +5665,9 @@ pub fn rcfmt(secs: f32, new: u64, cached: u64, usd: f64, dw: f32) -> String {
     if cached > 0 {
         s += &format!("  ·  {} cached", free::short(cached));
     }
-    s += &format!("  ·  ${usd:.2}");
+    if usd >= 0.0 {
+        s += &format!("  ·  ${usd:.2}");
+    }
     if dw >= 0.5 {
         s += &format!("  ·  +{dw:.0}% week");
     }
