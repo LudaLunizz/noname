@@ -30,6 +30,7 @@ pub(crate) struct Lv {
     tb: usize,
     uid: HashMap<usize, String>,
     rwp: Option<(usize, bool)>,
+    rc: bool,
     c0: f64,
     w0: f32,
     pub cmds: Vec<(String, String)>,
@@ -982,6 +983,7 @@ impl App {
             tb: 0,
             uid: HashMap::new(),
             rwp: None,
+            rc: false,
             c0: 0.0,
             w0: -1.0,
             cmds: vec![],
@@ -1086,6 +1088,10 @@ impl App {
             ("mcp", "mcp servers: reconnect, enable or disable"),
             ("diff", "all changes in this workspace"),
             ("rename", "name this session"),
+            (
+                "remote-control",
+                "continue this session from claude.ai or the app  ·  /rc",
+            ),
             ("project", "project of this chat, shown in the window title"),
             (
                 "clear-folder",
@@ -1307,6 +1313,25 @@ impl App {
                     json!({"subtype": "rename_session", "title": t, "source": "host"}),
                 );
                 self.stitle = t;
+            }
+            "remote-control" | "rc" if self.lv.is_some() => {
+                let on = match arg.trim() {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.lv.as_ref().is_some_and(|l| l.rc),
+                };
+                self.toast(if on {
+                    "remote control  connecting…"
+                } else {
+                    "remote control  off"
+                });
+                if !on && let Some(l) = &mut self.lv {
+                    l.rc = false;
+                }
+                self.ctrl(
+                    if on { "rcn" } else { "rcf" },
+                    json!({"subtype": "remote_control", "enabled": on}),
+                );
             }
             "quit" | "exit" => self.quit = true,
             "switch" | "apolloclaw:switch" if self.swok() => self.lswitch(),
@@ -2263,6 +2288,17 @@ impl App {
         }
         match ty.as_str() {
             "system" => match e["subtype"].as_str().unwrap_or("") {
+                "bridge_state" => match e["state"].as_str().unwrap_or("") {
+                    "connected" => self.toast("remote control  connected"),
+                    "reconnecting" => self.toast("remote control  reconnecting…"),
+                    "failed" | "disconnected" | "ended" | "off" | "policy_disabled" => {
+                        if let Some(l) = &mut self.lv {
+                            l.rc = false;
+                        }
+                        self.toast(format!("remote control  {}", sv(&e, "state")));
+                    }
+                    _ => {}
+                },
                 "init" => {
                     let sid = sv(&e, "session_id");
                     let cwd = sv(&e, "cwd");
@@ -2555,6 +2591,26 @@ impl App {
                 let txt = c.is_string()
                     || c.as_array()
                         .is_some_and(|a| a.iter().any(|x| x["type"] == "text"));
+                // a message typed in claude.ai or the app while remote control is on: replayed
+                // like our own, but with an origin
+                if txt && e["origin"]["kind"] == "human" && e["isSynthetic"] != true {
+                    let t = if let Some(t) = c.as_str() {
+                        t.to_string()
+                    } else {
+                        c.as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter(|x| x["type"] == "text")
+                                    .filter_map(|x| x["text"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_default()
+                    };
+                    if !t.trim().is_empty() && !t.trim_start().starts_with('<') {
+                        self.bs.push(B::U(t, self.clock()));
+                    }
+                }
                 if txt {
                     let u = sv(&e, "uuid");
                     if !u.is_empty()
@@ -2801,6 +2857,27 @@ impl App {
                         self.toast(one(&sv(r, "error"), 60));
                     }
                     self.diff = Some(d);
+                } else if id.starts_with("rcn") {
+                    if r["subtype"] == "error" {
+                        self.toast(format!("remote control  {}", one(&sv(r, "error"), 60)));
+                    } else {
+                        if let Some(l) = &mut self.lv {
+                            l.rc = true;
+                        }
+                        let u = sv(p, "session_url");
+                        self.bs.push(B::Sys(if u.is_empty() {
+                            "remote control on".into()
+                        } else {
+                            format!("remote control on  {u}")
+                        }));
+                        self.toast("remote control  on");
+                    }
+                } else if id.starts_with("rcf") {
+                    if r["subtype"] == "error" {
+                        self.toast(format!("remote control  {}", one(&sv(r, "error"), 60)));
+                    } else {
+                        self.bs.push(B::Sys("remote control off".into()));
+                    }
                 } else if id.starts_with("stp") {
                     if r["subtype"] == "error" {
                         self.toast(format!("not stopped  {}", one(&sv(r, "error"), 40)));
@@ -3111,6 +3188,7 @@ impl App {
             tb: 0,
             uid,
             rwp: None,
+            rc: false,
             c0: 0.0,
             w0: -1.0,
             cmds,
@@ -3496,6 +3574,7 @@ mod queue_tests {
             tb: 0,
             uid: HashMap::new(),
             rwp: None,
+            rc: false,
             c0: 0.0,
             w0: 0.0,
             cmds: vec![],
@@ -3505,6 +3584,23 @@ mod queue_tests {
             cre: false,
         });
         (a, cat)
+    }
+
+    #[test]
+    fn remote_control_shows_link_and_messages_from_elsewhere() {
+        let (mut a, _c) = fake();
+        a.ev(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "rcn-1", "response": {"session_url": "https://claude.ai/code/session_x"}}}));
+        assert!(a.lv.as_ref().is_some_and(|l| l.rc));
+        assert!(
+            matches!(a.bs.last(), Some(B::Sys(s)) if s.contains("https://claude.ai/code/session_x"))
+        );
+        let n = a.bs.len();
+        a.ev(json!({"type": "user", "message": {"role": "user", "content": "own"}, "uuid": "u1", "isReplay": true}));
+        assert_eq!(a.bs.len(), n);
+        a.ev(json!({"type": "user", "message": {"role": "user", "content": "from the phone"}, "uuid": "u2", "isReplay": true, "origin": {"kind": "human"}}));
+        assert!(matches!(a.bs.last(), Some(B::U(t, _)) if t == "from the phone"));
+        a.ev(json!({"type": "system", "subtype": "bridge_state", "state": "failed"}));
+        assert!(a.lv.as_ref().is_some_and(|l| !l.rc));
     }
 
     fn result(a: &mut App) {

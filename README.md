@@ -82,7 +82,7 @@ Other flags go straight to `claude`.
 | `ctrl+z` / `ctrl+y` | undo / redo input | `/copy` | copy last answer |
 | `ctrl+f` | find in chat | `/copy code` | copy last code block |
 | `alt+↑` / `alt+↓` | jump between prompts | `/voice` | dictate (see below) |
-| `ctrl+o` on a paste | unfold pasted text | | |
+| `ctrl+o` on a paste | unfold pasted text | `/rc` | remote control from claude.ai or the app |
 
 Every Claude Code command and skill works as usual, except Claude Code's own `/voice`, which only works in its interactive screen; noname has its own.
 
