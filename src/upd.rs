@@ -50,6 +50,8 @@ pub fn managed() -> Option<&'static str> {
         Some("scoop")
     } else if p.contains("/winget/") || p.contains("/windowsapps/") {
         Some("winget")
+    } else if CHANNEL == "crates" {
+        Some("cargo install noname")
     } else if p.starts_with("/usr/")
         || p.starts_with("/nix/")
         || p.starts_with("/opt/")

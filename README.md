@@ -14,7 +14,7 @@
 [![kitty](https://img.shields.io/badge/terminal-kitty-a6e3a1?style=flat-square)](https://sw.kovidgoyal.net/kitty)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-f38ba8?style=flat-square)](LICENSE)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/demo-dark.gif"><source media="(prefers-color-scheme: light)" srcset="assets/demo-light.gif"><img src="assets/demo-dark.gif" width="860" alt="noname terminal UI for Claude Code: streaming answers, tool calls and an animated starfield background"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Silvertree2010/noname/main/assets/demo-dark.gif"><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Silvertree2010/noname/main/assets/demo-light.gif"><img src="https://raw.githubusercontent.com/Silvertree2010/noname/main/assets/demo-dark.gif" width="860" alt="noname terminal UI for Claude Code: streaming answers, tool calls and an animated starfield background"></picture>
 
 </div>
 
@@ -40,7 +40,13 @@ curl -fsSL https://github.com/Silvertree2010/noname/releases/latest/download/ins
 irm https://github.com/Silvertree2010/noname/releases/latest/download/install.ps1 | iex
 ```
 
-Also: Homebrew (`brew tap Silvertree2010/noname && brew trust Silvertree2010/noname && brew install noname`), [Scoop](https://github.com/Silvertree2010/scoop-noname), `.deb` and `.rpm` from the [releases](https://github.com/Silvertree2010/noname/releases/latest), or `cargo install --git https://github.com/Silvertree2010/noname`. AUR is coming. Needs a logged-in [Claude Code](https://claude.com/claude-code).
+Also: Homebrew (`brew tap Silvertree2010/noname && brew trust Silvertree2010/noname && brew install noname`), [Scoop](https://github.com/Silvertree2010/scoop-noname), `.deb` and `.rpm` from the [releases](https://github.com/Silvertree2010/noname/releases/latest), or `cargo install noname`. AUR is coming. Needs a logged-in [Claude Code](https://claude.com/claude-code).
+
+Docker (Claude Code is installed into the volume with Anthropic's installer on first start, then you sign in once):
+
+```sh
+docker run -it --rm -v noname-home:/root -v "$PWD":/work ghcr.io/silvertree2010/noname
+```
 
 ## Usage
 

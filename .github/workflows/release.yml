@@ -123,3 +123,57 @@ jobs:
             fi
           done
           rm -f ~/.ssh/tap ~/.ssh/bucket
+
+  image:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: noname-*-linux-musl
+          path: dist
+          merge-multiple: true
+      - name: build context
+        id: ctx
+        run: |
+          mkdir -p ctx/bin/amd64 ctx/bin/arm64
+          tar -xzf dist/noname-x86_64-unknown-linux-musl.tar.gz -C ctx/bin/amd64 noname
+          tar -xzf dist/noname-aarch64-unknown-linux-musl.tar.gz -C ctx/bin/arm64 noname
+          cp packaging/docker/Dockerfile packaging/docker/entrypoint.sh ctx/
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ctx
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/silvertree2010/noname:${{ steps.ctx.outputs.version }}
+            ghcr.io/silvertree2010/noname:latest
+
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        uses: dtolnay/rust-toolchain@stable
+      - if: env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish --locked
