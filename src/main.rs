@@ -350,6 +350,146 @@ fn urls(l: &Line) -> Vec<(u16, u16, String)> {
 /// goes on at the same column on the next line, so such a cut is joined back first:
 /// a link that wraps over several lines gives one piece per line, each with the full url.
 fn links(bl: &[Line], a: usize, b: usize, w: usize) -> Vec<(usize, u16, u16, String)> {
+    let mut o = vec![];
+    let mut k = a;
+    while k < b {
+        let sg = seps(&bl[k]);
+        let mut e = k;
+        while e < b && !sg.is_empty() && seps(&bl[e]) == sg {
+            e += 1;
+        }
+        let real = e > k
+            && (k..e).any(|i| {
+                cols(&bl[i])
+                    .iter()
+                    .any(|c| c.0 < sg[0] && !c.1.is_whitespace())
+            });
+        if !real {
+            let mut e = k + 1;
+            while e < b && seps(&bl[e]).is_empty() {
+                e += 1;
+            }
+            o.extend(plain(bl, k, e, w));
+            k = e;
+            continue;
+        }
+        // a table: every column is its own narrow text, cut at its own right edge
+        for j in 0..=sg.len() {
+            let x0 = if j == 0 { 0 } else { sg[j - 1] + 2 };
+            let x1 = sg.get(j).map(|&x| x - 1);
+            let sub: Vec<Line> = (k..e).map(|i| cut(&bl[i], x0, x1)).collect();
+            let cw = x1
+                .map(|x1| x1 - x0)
+                .unwrap_or_else(|| sub.iter().map(|l| l.width()).max().unwrap_or(0));
+            for (i, xa, xb, u) in plain(&sub, 0, sub.len(), cw) {
+                o.push((k + i, xa + x0 as u16, xb + x0 as u16, u));
+            }
+        }
+        k = e;
+    }
+    o
+}
+
+/// The part of a line from column x0 up to x1 (or its end), styles kept.
+fn cut(l: &Line, x0: usize, x1: Option<usize>) -> Line<'static> {
+    let mut v = vec![];
+    let mut x = 0;
+    for sp in &l.spans {
+        for c in sp.content.chars() {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if x >= x0 && x1.is_none_or(|x1| x + cw <= x1) {
+                v.push(Span::styled(c.to_string(), sp.style));
+            }
+            x += cw;
+        }
+    }
+    Line::from(v)
+}
+
+/// Markdown link labels in lines a..b (drawn underlined, see `link_target`), as
+/// (line, start column, end column, target) pieces; a label wrapped over lines is joined.
+fn labels(bl: &[Line], a: usize, b: usize) -> Vec<(usize, u16, u16, String)> {
+    // runs of underlined text per line: (line, start, end, text, last content of the line)
+    let mut rs: Vec<(usize, usize, usize, String, bool)> = vec![];
+    for (k, l) in bl.iter().enumerate().take(b).skip(a) {
+        let mut x = 0;
+        let mut cur: Option<(usize, usize, String)> = None;
+        let mut end = 0;
+        for sp in &l.spans {
+            let ul = sp.style.add_modifier.contains(Modifier::UNDERLINED);
+            for c in sp.content.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                if ul {
+                    let r = cur.get_or_insert((x, x, String::new()));
+                    r.1 = x + cw;
+                    r.2.push(c);
+                } else if let Some((s, e, t)) = cur.take() {
+                    rs.push((k, s, e, t, false));
+                }
+                if !c.is_whitespace() {
+                    end = x + cw;
+                }
+                x += cw;
+            }
+        }
+        if let Some((s, e, t)) = cur.take() {
+            rs.push((k, s, e, t, false));
+        }
+        if let Some(r) = rs.last_mut().filter(|r| r.0 == k && r.2 >= end) {
+            r.4 = true;
+        }
+    }
+    let mut o = vec![];
+    let mut i = 0;
+    while i < rs.len() {
+        let mut j = i + 1;
+        while j < rs.len()
+            && rs[j - 1].4
+            && rs[j].0 == rs[j - 1].0 + 1
+            && cols(&bl[rs[j].0])
+                .iter()
+                .find(|c| !c.1.is_whitespace())
+                .is_some_and(|c| c.0 == rs[j].1)
+        {
+            j += 1;
+        }
+        let all: String = rs[i..j]
+            .iter()
+            .map(|r| r.3.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(u) = noname::link_target(&all) {
+            for r in &rs[i..j] {
+                o.push((r.0, r.1 as u16, r.2 as u16, u.clone()));
+            }
+            i = j;
+        } else {
+            if let Some(u) = noname::link_target(&rs[i].3) {
+                o.push((rs[i].0, rs[i].1 as u16, rs[i].2 as u16, u));
+            }
+            i += 1;
+        }
+    }
+    o
+}
+
+/// Columns of the ` │ ` cell separators in a table line (none for other lines).
+fn seps(l: &Line) -> Vec<usize> {
+    let c = cols(l);
+    (1..c.len().saturating_sub(1))
+        .filter(|&i| c[i].1 == '│' && c[i - 1].1 == ' ' && c[i + 1].1 == ' ')
+        .map(|i| c[i].0)
+        .collect()
+}
+
+/// Web links and paths in lines a..b that are not table rows.
+fn plain(bl: &[Line], a: usize, b: usize, w: usize) -> Vec<(usize, u16, u16, String)> {
+    let mut o = labels(bl, a, b);
+    o.extend(plain2(bl, a, b, w));
+    o
+}
+
+fn plain2(bl: &[Line], a: usize, b: usize, w: usize) -> Vec<(usize, u16, u16, String)> {
     // (line, column, char, width); a '\n' with line usize::MAX separates lines that are not joined
     let mut cs: Vec<(usize, usize, char, usize)> = vec![];
     let mut from = 0;
@@ -2885,6 +3025,56 @@ mod tests {
         // the window can start in the middle of the link
         let l2 = links(&bl, 2, bl.len(), 30);
         assert!(l2.iter().all(|x| x.3 != u));
+    }
+
+    #[test]
+    fn wrapped_link_in_table_cell_opens_whole() {
+        let u = "https://www.digitec.ch/de/s1/product/startech-com-server-rack-rails-serverschrank-zubehoer-14569487";
+        let v = "https://example.com/b/a/long/path/that/goes/on/and/on/and/on/until/it/wraps";
+        for w in [50, 60, 80, 120] {
+            let s = format!(
+                "| Modell | Preis |\n|---|---|\n| [Rails (UNIRAILS1UB)]({u}) | 30 |\n| {v} | x |"
+            );
+            let bl = noname::md(&s, w, &mdt());
+            let txt: String = bl
+                .iter()
+                .flat_map(|l| l.spans.iter().map(|x| x.content.to_string()))
+                .collect();
+            assert!(
+                !txt.contains("digitec") && !txt.contains("]("),
+                "w={w} {txt}"
+            );
+            let l = links(&bl, 0, bl.len(), w);
+            assert!(l.iter().any(|x| x.3 == u), "w={w} {l:?}");
+            let n = l.iter().filter(|x| x.3 == v).count();
+            assert!(n >= if w < 80 { 2 } else { 1 }, "w={w} {l:?}");
+            assert!(l.iter().all(|x| x.3 == u || x.3 == v), "w={w} {l:?}");
+            assert!(l.iter().any(|x| x.3 == v), "w={w} {l:?}");
+        }
+    }
+
+    #[test]
+    fn markdown_link_shows_label_only() {
+        let u = "https://www.digitec.ch/de/s1/product/startech-2he-16688428";
+        let bl = noname::md(
+            &format!(
+                "see [StarTech 2HE Rack-Schienen fuer den Serverschrank im Keller]({u}) and `[x](y)` here"
+            ),
+            30,
+            &mdt(),
+        );
+        let txt: Vec<String> = bl
+            .iter()
+            .map(|l| l.spans.iter().map(|x| x.content.as_ref()).collect())
+            .collect();
+        assert!(txt.iter().all(|t| !t.contains("digitec")), "{txt:?}");
+        assert!(txt.iter().any(|t| t.contains("[x](y)")), "{txt:?}");
+        let l = links(&bl, 0, bl.len(), 30);
+        let p: Vec<_> = l.iter().filter(|x| x.3 == u).collect();
+        assert!(p.len() >= 2, "{l:?} {txt:?}");
+        let mut rows: Vec<usize> = p.iter().map(|x| x.0).collect();
+        rows.dedup();
+        assert_eq!(rows.len(), p.len());
     }
 
     #[test]

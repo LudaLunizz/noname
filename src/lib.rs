@@ -3767,6 +3767,60 @@ pub struct Md {
     pub fps: Style,
 }
 
+/// A markdown link `[label](target)` that starts at cs[i]: (label, target, index after it).
+fn mdlink(cs: &[char], i: usize) -> Option<(String, String, usize)> {
+    let mut j = i + 1;
+    while j < cs.len() && cs[j] != ']' && cs[j] != '[' {
+        j += 1;
+    }
+    if j >= cs.len() || cs[j] != ']' || j == i + 1 || cs.get(j + 1) != Some(&'(') {
+        return None;
+    }
+    let mut k = j + 2;
+    let mut d = 0;
+    while k < cs.len() && !cs[k].is_whitespace() {
+        match cs[k] {
+            '(' => d += 1,
+            ')' if d == 0 => break,
+            ')' => d -= 1,
+            _ => {}
+        }
+        k += 1;
+    }
+    if k >= cs.len() || cs[k] != ')' || k == j + 2 {
+        return None;
+    }
+    let lb: String = cs[i + 1..j].iter().collect();
+    let u: String = cs[j + 2..k].iter().collect();
+    let u = u
+        .strip_prefix('<')
+        .and_then(|x| x.strip_suffix('>'))
+        .map(str::to_string)
+        .unwrap_or(u);
+    Some((lb.replace('`', ""), u, k + 1))
+}
+
+static LINKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn lkey(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn note_link(lb: &str, u: &str) {
+    if let Ok(mut m) = LINKS.lock() {
+        if m.len() > 4096 {
+            m.clear();
+        }
+        m.insert(lkey(lb), u.to_string());
+    }
+}
+
+/// The target of a markdown link drawn as its label alone (underlined), found by the label text.
+pub fn link_target(label: &str) -> Option<String> {
+    LINKS.lock().ok()?.get(&lkey(label)).cloned()
+}
+
 fn inl(s: &str, base: Style, m: &Md) -> Vec<(String, Style)> {
     let mut v = vec![];
     let mut cur = String::new();
@@ -3787,6 +3841,16 @@ fn inl(s: &str, base: Style, m: &Md) -> Vec<(String, Style)> {
             v.push((std::mem::take(&mut cur), sty(code, bold)));
             code = !code;
             i += 1;
+            continue;
+        }
+        if !code
+            && cs[i] == '['
+            && let Some((lb, u, e)) = mdlink(&cs, i)
+        {
+            v.push((std::mem::take(&mut cur), sty(code, bold)));
+            note_link(&lb, &u);
+            v.push((lb, sty(false, bold).add_modifier(Modifier::UNDERLINED)));
+            i = e;
             continue;
         }
         if !code && cs[i] == '*' && i + 1 < cs.len() && cs[i + 1] == '*' {
@@ -5469,6 +5533,9 @@ fn setup<T: V>(v: &mut T, a: &mut App, s: &str) {
         "find" => {
             a.bs.push(B::T("docs are at https://docs.rs/ratatui/latest/ratatui/ and (see https://example.com/a?b=1).".into()));
             a.fs = Some(("frame".into(), 1));
+        }
+        "links" => {
+            a.bs.push(B::T("Hier die Schienen, siehe [StarTech Rack-Schienen fuer 19 Zoll Serverschraenke](https://www.digitec.ch/de/s1/product/startech-2he-16688428):\n\n| Modell | Preis |\n|---|---|\n| [StarTech Server Rack Rails (UNIRAILS1UB)](https://www.digitec.ch/de/s1/product/startech-com-server-rack-rails-serverschrank-zubehoer-14569487) | 30 |\n| https://www.digitec.ch/de/s1/product/startech-com-2he-tiefenvestellbare-4830cm-19-server-rack-schienen | 40 |".into()));
         }
         "wrap" => {
             a.inp = "can you please refactor the swipe handler so that the momentum calculation lives in its own module and the snapping uses a spring with configurable stiffness, then write tests for edge cases like very fast flicks and tiny drags".into();
