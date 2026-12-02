@@ -701,7 +701,7 @@ dependencies = [
 
 [[package]]
 name = "noname"
-version = "0.2.33"
+version = "0.2.34"
 dependencies = [
  "libc",
  "ratatui",
