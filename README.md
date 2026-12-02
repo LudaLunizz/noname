@@ -53,33 +53,7 @@ noname --opencode   # use opencode as the engine (one `opencode run` per message
 noname --agy        # use the Antigravity CLI as the engine (one `agy -p` per message)
 ```
 
-With `--opencode`, a slash command that is not one of noname's own (`/researcher`, `/deep-research`, your own commands and skills) runs as `opencode run --command NAME ARGS`. Commands that need a shell still need a permission: `opencode run` cannot ask, so allow them in opencode's config or pick the auto or bypass mode.
-
-### Antigravity (`--agy`)
-
-Standard setup for Google's Antigravity CLI (`agy`):
-
-1. Install `agy` and run it **once** by hand to sign in. noname runs `agy -p` without a terminal, so it only works with the cached sign-in; without it the run ends with `authentication required`, shown in the chat.
-2. Start `noname --agy` in your project folder. Add `-c` or `--conversation ID` to resume, and `--model NAME`, `--effort low|medium|high|xhigh|max` or `--agent NAME` as you would on `agy` (`agy models` and `agy agents` list them). `--antigravity` and `NONAME_ENGINE=agy` do the same as `--agy`.
-3. Pick the mode with Shift+Tab or `/noname`:
-
-| noname mode | `agy` flag |
-|---|---|
-| default | none: shell commands are asked |
-| accept edits | `--mode accept-edits` |
-| plan | `--mode plan` |
-| auto | `--mode accept-edits` |
-| bypass | `--dangerously-skip-permissions` |
-
-`agy -p` cannot ask for permission. In default mode a command that needs approval is skipped, the run still ends well, and noname shows the note from `agy` under the answer. Allow what you trust once in `~/.gemini/antigravity-cli/settings.json` (replace the examples with your own commands) so default mode works without bypass:
-
-```json
-{ "permissions": { "allow": ["command(git)", "command(regex:npm run (build|lint|test))", "write_file(src/)"] } }
-```
-
-Slash commands and skills (`/researcher`, your own) go to `agy` as the prompt, which expands them itself. `agy` menu commands such as `/model`, `/usage` and `/permissions` are not available; use the startup flags. An image you paste is saved as a file and its path is added to the prompt, because print mode takes text only. The footer shows no usage bars: `agy` reports tokens per answer, not limits.
-
-To report a problem, start with `NONAME_ENGINE_LOG=/tmp/agy-events.log noname --agy`: every raw event line from `agy` is appended to that file (works for `--codex` and `--opencode` too). Attach it, and the output of `agy --version`.
+The other engines run one process per message. They cannot ask for permission, so allow trusted commands in their own config or use auto / bypass mode. Debug any engine with `NONAME_ENGINE_LOG=/tmp/events.log`.
 
 Other flags go straight to `claude`.
 
@@ -106,25 +80,15 @@ Other flags go straight to `claude`.
 
 Every Claude Code command and skill works as usual, except Claude Code's own `/voice`, which only works in its interactive screen; noname has its own.
 
-### Voice
+### Extras
 
-`/voice whisper` or `/voice parakeet` picks a speech model and downloads it once, together with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (checked against pinned sha-256 sums, kept in `~/.local/share/noname/voice`, `%LOCALAPPDATA%\noname\voice` on Windows). After that `/voice` starts recording; `enter` puts the text in the input box, `esc` cancels. Everything runs on your machine. Whisper base is 148 MB and knows many languages; Parakeet TDT 0.6B v3 is 356 MB, 25 European languages, and more accurate. Linux needs `pw-record`, `parecord` or `arecord`; macOS is not supported yet (whisper.cpp publishes no macOS build).
-
-Don't need it? Build with `cargo build --release --no-default-features` and the voice code is left out of the program entirely.
-
-### Phone
-
-`/phone` turns this window into the receiver for text you dictate on another device: the next piece of text lands in the input box (you still press `enter`), `/phone off` stops. Only one window receives at a time; `/phone` in another window takes over.
-
-noname only does the receiving. Anything that writes plain text files into `~/.cache/slashphone/text/` (`$XDG_CACHE_HOME/slashphone/text/`) can feed it: noname takes the oldest `.txt` file, puts its text in the input and moves the file to `done/`. Write a file under another name (for example `.part`) and rename it to `.txt` when it is complete. On Linux, `/phone` also tries `systemctl --user start slashphone.service`, so a speech-to-text service of that name can be started on demand; if there is none, nothing happens. Nothing is sent over the network by noname.
-
-### Session files on /clear
-
-Claude Code keeps every session on disk (transcript, tool results, file history, plans). In `/noname`, **session files on /clear** decides what happens to them when `/clear` starts a new session: `off` (the default, Claude keeps them), `move` or `delete`. With `move` they go to one dated folder per session inside the **move folder** (pick that row, or type `/clear-folder <path>`), in the same layout as under `~/.claude`, so a session can be copied back. A moved or deleted session no longer shows up in `/resume`. Your memory and other sessions are never touched.
+- `/voice whisper|parakeet`: local dictation, model downloaded once (Linux only for now). Build with `--no-default-features` to leave it out.
+- `/phone`: text dropped as `.txt` into `~/.cache/slashphone/text/` lands in the input box.
+- `/noname` → **session files on /clear**: keep, move or delete Claude Code's session files on `/clear`.
 
 ### Custom themes
 
-Drop a `<name>.theme` file into `~/.config/noname/themes/` (`%APPDATA%\noname\themes\` on Windows) and it shows up in `/theme`. Missing keys fall back to the default theme, and a file named like a built-in theme replaces it.
+Drop a `<name>.theme` into `~/.config/noname/themes/` (`%APPDATA%\noname\themes\` on Windows). Missing keys fall back to the default.
 
 ```ini
 desc    = black, steel, red
