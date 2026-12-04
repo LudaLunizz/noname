@@ -13,12 +13,13 @@ use std::os::unix::process::CommandExt;
 use std::process::Child;
 #[cfg(unix)]
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Style};
 
-use crate::pal::{BASE, CY, FA, LI};
+use crate::pal::{BASE, CY, FA, LI, RD};
 use crate::{grad, hsh, live, pulse};
 
 const NAMES: &[(&str, &str)] = &[
@@ -47,16 +48,26 @@ const NAMES: &[(&str, &str)] = &[
     ("snowfall", "snow"),
     ("stars", "stars"),
     ("starfield", "stars"),
+    ("eye", "eye"),
+    ("auge", "eye"),
 ];
 
+static MS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Records the last mouse position (column, row) so the `eye` background can look at it.
+pub fn mouse(x: u16, y: u16) {
+    MS.store((x as u32) << 16 | y as u32, Ordering::Relaxed);
+}
+
 /// Backgrounds that noname draws itself, so they need no external program and also work on Windows.
-pub const NATIVE: [&str; 4] = ["stars", "matrix", "rain", "snow"];
+pub const NATIVE: [&str; 5] = ["stars", "matrix", "rain", "snow", "eye"];
 /// Backgrounds offered in the picker: the built-in ones plus the external programs that can run in a pty.
-pub const PICK: [&str; 14] = [
+pub const PICK: [&str; 15] = [
     "stars",
     "matrix",
     "rain",
     "snow",
+    "eye",
     "cava",
     "lavat",
     "pipes.sh",
@@ -105,7 +116,7 @@ fn has(b: &str) -> bool {
 /// On Windows it only says that the built-in backgrounds work.
 pub fn hint(k: &str) -> String {
     if cfg!(windows) {
-        return "only the built-in backgrounds work on windows: stars matrix rain snow".into();
+        return "only the built-in backgrounds work on windows: stars matrix rain snow eye".into();
     }
     let (ar, de, br) = pkg(k);
     if k == "globe" {
@@ -150,7 +161,7 @@ pub fn which(b: &str) -> Option<std::path::PathBuf> {
 }
 
 /// Space-separated names of all backgrounds, shown as the description of the `/background` command.
-pub const LIST: &str = "stars matrix rain snow cava lavat pipes asciiquarium cbonsai unimatrix neo-matrix tty-clock weathr globe";
+pub const LIST: &str = "stars matrix rain snow eye cava lavat pipes asciiquarium cbonsai unimatrix neo-matrix tty-clock weathr globe";
 
 /// Maps a typed name or alias (any case, for example `cmatrix` or `clock`) to its canonical background name, or `None` if it is unknown.
 pub fn canon(s: &str) -> Option<&'static str> {
@@ -208,6 +219,7 @@ pub struct Bg {
     lt: u64,
     fl: Option<(u64, Vec<(u16, u16)>)>,
     sn: std::collections::HashMap<(u16, u16), u8>,
+    gz: (f32, f32),
 }
 
 #[cfg(unix)]
@@ -236,6 +248,7 @@ impl Bg {
                 lt: 0,
                 fl: None,
                 sn: Default::default(),
+                gz: (0.0, 0.0),
             });
         }
         #[cfg(windows)]
@@ -334,6 +347,7 @@ impl Bg {
             lt: 0,
             fl: None,
             sn: Default::default(),
+            gz: (0.0, 0.0),
         })
     }
 
@@ -376,6 +390,10 @@ impl Bg {
         };
         if self.name == "snow" {
             self.snow(b, t, &occ);
+            return;
+        }
+        if self.name == "eye" {
+            self.eye(b, t, &occ);
             return;
         }
         if self.name == "matrix" || self.name == "rain" {
@@ -730,6 +748,140 @@ impl Bg {
                         .set_symbol("‿")
                         .set_style(Style::new().fg(grad(&[base, crate::pal::FA()], 0.45)));
                 }
+            }
+        }
+    }
+}
+
+impl Bg {
+    fn eye(&mut self, b: &mut Buffer, t: u64, occ: &[bool]) {
+        let a = b.area;
+        let (w, h) = (a.width, a.height);
+        let base = BASE();
+        let s = (w as f32 * 0.4).min(h as f32 * 1.25).max(4.0);
+        let (cx, cy) = (w as f32 / 2.0, h as f32 * 0.48);
+        let ms = MS.load(Ordering::Relaxed);
+        let (ty, tp) = if ms == u32::MAX {
+            let k = hsh(t / 70, 41);
+            (
+                ((k % 100) as f32 / 100.0 - 0.5) * 0.5,
+                (((k >> 8) % 100) as f32 / 100.0 - 0.5) * 0.3,
+            )
+        } else {
+            let dx = ((ms >> 16) as f32 + 0.5 - cx) / s;
+            let dy = ((ms & 0xffff) as f32 + 0.5 - cy) * 2.0 / s;
+            (
+                dx.atan2(1.3).clamp(-0.62, 0.62),
+                dy.atan2(1.3).clamp(-0.42, 0.42),
+            )
+        };
+        self.gz.0 += (ty - self.gz.0) * 0.28;
+        self.gz.1 += (tp - self.gz.1) * 0.28;
+        let (sy, cyw) = self.gz.0.sin_cos();
+        let (sp, cp) = self.gz.1.sin_cos();
+        let ph = t % 170;
+        let bo = hsh(t / 170, 7) % 120;
+        let op = if ph >= bo && ph < bo + 9 {
+            ((ph - bo) as f32 / 4.0 - 1.0).abs().min(1.0).powf(1.5)
+        } else {
+            1.0
+        };
+        const RB: f32 = 0.78;
+        const CI: f32 = 0.84;
+        let si = (1.0 - CI * CI).sqrt();
+        const RAMP: [&str; 9] = ["·", "°", "c", "o", "a", "O", "0", "8", "@"];
+        let rd = RD();
+        let wh = crate::pal::WH();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y as usize * w as usize + x as usize;
+                let fr = |dx: i32| {
+                    let xx = x as i32 + dx;
+                    xx < 0 || xx >= w as i32 || !occ[y as usize * w as usize + xx as usize]
+                };
+                if !(fr(0) && fr(-1) && fr(1)) || occ[i] {
+                    continue;
+                }
+                let u = (x as f32 + 0.5 - cx) / s;
+                let v = (y as f32 + 0.5 - cy) * 2.0 / s;
+                let q = (1.0 - u * u).max(0.0);
+                let mid = 0.06 * q;
+                let top = mid + (-0.52 * q.powf(0.85) - mid) * op;
+                let bot = mid + (0.4 * q.powf(1.15) - mid) * op;
+                let (l, c) = if u.abs() < 1.0 && v > top && v < bot {
+                    let ed = (v - top).min(bot - v);
+                    if ed < 0.035 {
+                        continue;
+                    }
+                    let r2 = u * u + v * v;
+                    if r2 >= RB * RB {
+                        continue;
+                    }
+                    let (nx, ny, nz) = (u / RB, v / RB, (RB * RB - r2).sqrt() / RB);
+                    let x1 = nx * cyw - nz * sy;
+                    let z1 = nx * sy + nz * cyw;
+                    let y2 = ny * cp - z1 * sp;
+                    let z2 = ny * sp + z1 * cp;
+                    let x2 = x1;
+                    let sh = (((v - top) / 0.18).min(1.0) * 0.45 + 0.55) * (0.5 + 0.5 * nz);
+                    if z2 > CI {
+                        let r = (x2 * x2 + y2 * y2).sqrt() / si;
+                        if r < 0.42 {
+                            let gx = u + 0.12;
+                            let gy = v + 0.1;
+                            if gx * gx + gy * gy * 0.6 < 0.0018 {
+                                (0.9, grad(&[base, wh], 0.4))
+                            } else {
+                                continue;
+                            }
+                        } else if r > 0.93 {
+                            continue;
+                        } else {
+                            let an = y2.atan2(x2);
+                            let st = 0.5
+                                + 0.25 * (an * 23.0 + (an * 7.0).sin() * 2.0).sin()
+                                + 0.25 * (an * 51.0 + r * 9.0).sin();
+                            let ring = (-(r - 0.52).powi(2) * 90.0).exp();
+                            let l = ((0.45 + 0.55 * st) * (1.0 - (r - 0.42) * 0.4) + ring * 0.2)
+                                .clamp(0.0, 1.0)
+                                * (0.4 + 0.6 * sh);
+                            let k = 0.14 + l * 0.34;
+                            let c = if st > 0.55 {
+                                grad(&[base, rd], k)
+                            } else {
+                                grad(&[base, grad(&[wh, rd], 0.6)], k * 0.75)
+                            };
+                            (l, c)
+                        }
+                    } else {
+                        let an = v.atan2(u);
+                        let vn = (an * 37.0 + (r2.sqrt() * 14.0).sin() * 1.6).sin();
+                        let l = (0.1 + 0.42 * sh).clamp(0.0, 1.0);
+                        if vn > 0.965 && r2.sqrt() > 0.42 {
+                            (l + 0.1, grad(&[base, rd], 0.08 + l * 0.2))
+                        } else {
+                            (l, grad(&[base, wh], 0.04 + l * 0.14))
+                        }
+                    }
+                } else {
+                    let e = (u * u / 1.9 + v * v / 1.3).sqrt();
+                    if e > 1.0 {
+                        continue;
+                    }
+                    let hk = hsh(x as u64 * 7919 + y as u64 * 104729, 23);
+                    let d = (1.0 - e) * 9.0;
+                    if (hk % 100) as f32 >= d * 6.0 {
+                        continue;
+                    } else {
+                        let c = grad(&[base, grad(&[wh, rd], 0.5)], 0.05 + (1.0 - e) * 0.08);
+                        b[(x, y)]
+                            .set_symbol(if hk.is_multiple_of(3) { "▲" } else { "·" })
+                            .set_style(Style::new().fg(c));
+                        continue;
+                    }
+                };
+                let ci = ((l * (RAMP.len() as f32 - 1.0)).round() as usize).min(RAMP.len() - 1);
+                b[(x, y)].set_symbol(RAMP[ci]).set_style(Style::new().fg(c));
             }
         }
     }

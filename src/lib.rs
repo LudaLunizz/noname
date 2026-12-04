@@ -4621,6 +4621,9 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
             } else {
                 ev
             };
+            if let Event::Mouse(m) = &ev {
+                bg::mouse(m.column, m.row);
+            }
             match ev {
                 Event::Resize(..) => rz = true,
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
