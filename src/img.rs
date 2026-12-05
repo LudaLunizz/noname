@@ -209,7 +209,17 @@ pub fn paths(s: &str) -> Vec<PathBuf> {
 /// that hangs (a clipboard owner that never answers) is killed after a few seconds
 /// instead of freezing noname.
 fn out(c: &mut Command) -> Option<Vec<u8>> {
+    // lint-allow(swallowed-error): the Err only says the tool hung and was killed, so there is no clipboard
     run(c).ok().flatten()
+}
+
+/// Reports a failed cleanup of a temp file or folder; one that is already gone is fine.
+fn gone(p: &Path, r: std::io::Result<()>) {
+    if let Err(e) = r
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("noname: cannot remove {}: {e}", p.display());
+    }
 }
 
 /// `out`, but Err when the tool hung and was killed, so the caller can stop there
@@ -282,7 +292,7 @@ pub fn clip() -> Clip {
     if let Some(o) = out(Command::new("osascript").args(["-e", &sc])) {
         if String::from_utf8_lossy(&o).trim() == "ok" {
             if let Ok(b) = std::fs::read(&tmp) {
-                let _ = std::fs::remove_file(&tmp);
+                gone(&tmp, std::fs::remove_file(&tmp));
                 return Clip::Img(b);
             }
         }
@@ -297,7 +307,7 @@ pub fn clip() -> Clip {
 /// the terminal pastes text on ctrl+v itself, so `clip` leaves text out).
 pub fn clip_any() -> Clip {
     #[cfg(windows)]
-    return clip_win(true);
+    return clip_win(/* txt = */ true);
     #[cfg(not(windows))]
     return clip();
 }
@@ -305,7 +315,7 @@ pub fn clip_any() -> Clip {
 /// Reads the Windows clipboard and returns an image, image files, text or nothing.
 #[cfg(windows)]
 pub fn clip() -> Clip {
-    clip_win(false)
+    clip_win(/* txt = */ false)
 }
 
 #[cfg(windows)]
@@ -328,7 +338,7 @@ fn clip_win(txt: bool) -> Clip {
         if s == "ok"
             && let Ok(b) = std::fs::read(&tmp)
         {
-            let _ = std::fs::remove_file(&tmp);
+            gone(&tmp, std::fs::remove_file(&tmp));
             return Clip::Img(b);
         }
         if txt {
@@ -453,7 +463,7 @@ pub fn shrink(b: Vec<u8>) -> Result<(Vec<u8>, &'static str), usize> {
     let Some(d) = pdir() else { return Err(n) };
     let src = d.join(format!("big.{}", ext(m)));
     if std::fs::write(&src, &b).is_err() {
-        let _ = std::fs::remove_dir_all(&d);
+        gone(&d, std::fs::remove_dir_all(&d));
         return Err(n);
     }
     let mut best = Err(n);
@@ -470,8 +480,18 @@ pub fn shrink(b: Vec<u8>) -> Result<(Vec<u8>, &'static str), usize> {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
-        let r = if ok { std::fs::read(&dst).ok() } else { None };
-        let _ = std::fs::remove_file(&dst);
+        let r = if ok {
+            match std::fs::read(&dst) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    eprintln!("noname: cannot read {}: {e}", dst.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        gone(&dst, std::fs::remove_file(&dst));
         if let Some(r) = r
             && r.len() <= MAX
         {
@@ -479,7 +499,7 @@ pub fn shrink(b: Vec<u8>) -> Result<(Vec<u8>, &'static str), usize> {
             break;
         }
     }
-    let _ = std::fs::remove_dir_all(&d);
+    gone(&d, std::fs::remove_dir_all(&d));
     best
 }
 
@@ -541,7 +561,7 @@ mod tests {
                 let m = std::fs::metadata(&d).map(|x| x.permissions().mode() & 0o777);
                 assert_eq!(m.ok(), Some(0o700));
             }
-            let _ = std::fs::remove_dir_all(&d);
+            gone(&d, std::fs::remove_dir_all(&d));
         }
     }
 }

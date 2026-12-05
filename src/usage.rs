@@ -481,6 +481,7 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
     let mut todo = vec![std::path::PathBuf::from(format!("{dir}/projects"))];
     let from = (after + 1) * 86_400;
     while let Some(d) = todo.pop() {
+        // lint-allow(swallowed-error): a log folder that vanished or is unreadable adds no days
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
@@ -490,6 +491,7 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
             if name.starts_with("mcp-logs-") {
                 continue;
             }
+            // lint-allow(swallowed-error): an entry that vanished while listing is simply not counted
             let Ok(ty) = e.file_type() else { continue };
             if ty.is_dir() {
                 todo.push(p);
@@ -521,6 +523,7 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
     let mut hours: std::collections::BTreeMap<i64, u64> = Default::default();
     let mut longest: Option<(u64, String, String, u64)> = None;
     for f in files {
+        // lint-allow(swallowed-error): a log removed or unreadable since listing adds nothing to the count
         let Ok(txt) = std::fs::read_to_string(&f) else {
             continue;
         };
@@ -545,6 +548,7 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
             if dy <= after {
                 continue;
             }
+            // lint-allow(swallowed-error): a log line that is not JSON (a half-written tail) is skipped
             let Ok(o) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
@@ -1001,14 +1005,13 @@ mod tests {
 
     #[test]
     fn memory_files_follow_a_tilde_folder() {
-        let home = std::env::temp_dir().join(format!("nn-mem-{}", std::process::id()));
+        let home = crate::scratch::Scratch::new("mem");
         let proj = home.join("proj");
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(home.join("CLAUDE.md"), "x").unwrap();
         std::fs::write(proj.join("CLAUDE.md"), "x").unwrap();
-        let h = home.to_string_lossy().to_string();
+        let h = home.path().to_string_lossy().to_string();
         let v = memory_files_in("~/proj", &h, &format!("{h}/.claude"));
-        std::fs::remove_dir_all(&home).ok();
         assert_eq!(v, ["~/CLAUDE.md", "CLAUDE.md"]);
     }
 
@@ -1178,9 +1181,9 @@ mod tests {
 
     #[test]
     fn live_days_after_the_cache() {
-        let dir = std::env::temp_dir().join(format!("nn-live-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::new("live");
         let pd = dir.join("projects/-x");
-        let _ = std::fs::create_dir_all(pd.join("s1/subagents"));
+        std::fs::create_dir_all(pd.join("s1/subagents")).unwrap();
         let line = |u: &str, ty: &str, ts: &str, extra: &str| {
             format!(r#"{{"uuid":"{u}","type":"{ty}","timestamp":"{ts}","message":{{{extra}}}}}"#)
         };
@@ -1203,15 +1206,14 @@ mod tests {
             ),
         ]
         .join("\n");
-        let _ = std::fs::write(pd.join("s1.jsonl"), body);
+        std::fs::write(pd.join("s1.jsonl"), body).unwrap();
         // a session that starts after the cache: counted as a new session
         let s2 = line("f", "user", "2026-11-24T09:00:00.000Z", r#""content":"x""#);
-        let _ = std::fs::write(pd.join("s2.jsonl"), s2);
+        std::fs::write(pd.join("s2.jsonl"), s2).unwrap();
         let sub = line("e", "assistant", "2026-11-24T11:00:00.000Z", a);
-        let _ = std::fs::write(pd.join("s1/subagents/agent-1.jsonl"), sub);
+        std::fs::write(pd.join("s1/subagents/agent-1.jsonl"), sub).unwrap();
         let after = day("2026-11-23").unwrap_or(0);
-        let lv = live(&dir.to_string_lossy(), after, 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        let lv = live(&dir.path().to_string_lossy(), after, 0);
         let d = &lv["dailyActivity"][0];
         assert_eq!(d["date"], "2026-11-24");
         assert_eq!(d["messageCount"], 5, "b, c, d, e, f once each: {lv}");

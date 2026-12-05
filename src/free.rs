@@ -41,10 +41,14 @@ fn flag(c: &AtomicU8, k: &str) -> bool {
 fn setflag(c: &AtomicU8, k: &str, on: bool) {
     c.store(on as u8, Relaxed);
     let f = sys::cfgfile(k);
-    if let Some(d) = std::path::Path::new(&f).parent() {
-        let _ = std::fs::create_dir_all(d);
+    if let Some(d) = std::path::Path::new(&f).parent()
+        && let Err(e) = std::fs::create_dir_all(d)
+    {
+        eprintln!("noname: cannot create {}: {e}", d.display());
     }
-    let _ = sys::save(&f, if on { "on" } else { "off" });
+    if let Err(e) = sys::save(&f, if on { "on" } else { "off" }) {
+        eprintln!("noname: cannot save {f}: {e}");
+    }
 }
 
 /// Seconds between two reads of Claude's own total (it only changes when a turn ends).

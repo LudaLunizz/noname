@@ -13,6 +13,8 @@ mod live;
 mod opencode;
 mod phone;
 mod proj;
+#[cfg(test)]
+pub(crate) mod scratch;
 pub mod sweep;
 pub mod sys;
 pub mod upd;
@@ -170,7 +172,7 @@ pub mod pal {
                     return None;
                 }
                 let n = p.file_stem()?.to_str()?.to_lowercase();
-                Some((n, std::fs::read_to_string(&p).ok()?))
+                Some((n, crate::readopt(&p)?))
             })
             .collect();
         v.sort();
@@ -222,7 +224,7 @@ pub mod pal {
     pub fn load() {
         if let Some(i) = std::env::var("NONAME_THEME")
             .ok()
-            .or_else(|| std::fs::read_to_string(file()).ok())
+            .or_else(|| crate::readopt(file()))
             .and_then(|x| find(&x))
         {
             set(i);
@@ -331,8 +333,7 @@ pub const OPAC_DEFAULT: u8 = 100;
 
 /// noname's window opacity setting in percent (100 = leave the terminal alone).
 pub fn opac() -> u8 {
-    std::fs::read_to_string(sys::cfgfile("opacity"))
-        .ok()
+    readopt(sys::cfgfile("opacity"))
         .and_then(|s| s.trim().parse().ok())
         .filter(|v| OPAC.contains(v))
         .unwrap_or(OPAC_DEFAULT)
@@ -1264,7 +1265,7 @@ impl App {
         match sp {
             Sp::Th(mut s) => {
                 let c = take(&mut s, 5);
-                self.stream(true, c);
+                self.stream(/* th = */ true, c);
                 if s.is_empty() {
                     self.sb = None;
                     self.wait = 8;
@@ -1274,7 +1275,7 @@ impl App {
             }
             Sp::Tx(mut s) => {
                 let c = take(&mut s, 3);
-                self.stream(false, c);
+                self.stream(/* th = */ false, c);
                 if s.is_empty() {
                     self.sb = None;
                     self.wait = 5;
@@ -1512,7 +1513,7 @@ impl App {
                 }
             }
             KeyCode::Esc => {
-                self.qdone(false);
+                self.qdone(/* ok = */ false);
                 return true;
             }
             KeyCode::Up | KeyCode::Down | KeyCode::Enter if !armed => {}
@@ -1598,7 +1599,7 @@ impl App {
         q.ans.push((qt, a));
         q.i += 1;
         if q.i >= q.qs.len() {
-            self.qdone(true);
+            self.qdone(/* ok = */ true);
             return;
         }
         q.sel = 0;
@@ -1777,7 +1778,7 @@ impl App {
 
     /// One step more see-through (`less`) or more solid; 100% gives the terminal its own value back.
     pub fn setopac(&mut self, less: bool) {
-        self.opacstep(less, true);
+        self.opacstep(less, /* wrap = */ true);
     }
 
     /// One opacity step; `wrap` goes from 30% round to 100% (menu), without it the ends hold (alt + wheel).
@@ -2326,11 +2327,11 @@ impl App {
             KeyCode::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
             KeyCode::Enter | KeyCode::Right if n > 0 => {
                 let (kind, key) = (p.kind, p.items[p.sel].2.clone());
-                self.pkpick(kind, key, false);
+                self.pkpick(kind, key, /* alt = */ false);
             }
             KeyCode::Char(' ') | KeyCode::Char('d') if n > 0 && p.kind == 2 => {
                 let key = p.items[p.sel].2.clone();
-                self.pkpick(2, key, true);
+                self.pkpick(2, key, /* alt = */ true);
             }
             _ => {}
         }
@@ -2878,7 +2879,7 @@ impl App {
             _ => ((*ix as i32 + d).rem_euclid(n)) as usize,
         };
         let l = h[*ix].0;
-        self.showline(l, false);
+        self.showline(l, /* top = */ false);
     }
 
     fn fskey(&mut self, k: KeyEvent) {
@@ -2924,7 +2925,7 @@ impl App {
             ps.iter().find(|&&p| p > s0).copied()
         };
         match t {
-            Some(p) => self.showline(p, true),
+            Some(p) => self.showline(p, /* top = */ true),
             None if up => self.scr = self.smax.get(),
             None => self.scr = 0,
         }
@@ -3069,13 +3070,13 @@ impl App {
                 KeyCode::Esc => self.ns = None,
                 KeyCode::Up => self.ns = Some(sel.saturating_sub(1)),
                 KeyCode::Down => self.ns = Some((sel + 1).min(n - 1)),
-                KeyCode::Left if sel == 3 => self.cycleff(false),
+                KeyCode::Left if sel == 3 => self.cycleff(/* up = */ false),
                 KeyCode::Left if (8..=13).contains(&sel) => {
                     let j = sel - 8;
                     let n = LAYOUT[j].1.len();
                     setlay(j, (lay(j) + n - 1) % n);
                 }
-                KeyCode::Left if sel == 15 => self.setopac(false),
+                KeyCode::Left if sel == 15 => self.setopac(/* less = */ false),
                 KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => match sel {
                     0 if upd::managed().is_some() => {}
                     0 => {
@@ -3091,7 +3092,7 @@ impl App {
                         self.ns = None;
                         self.cmd("default-permission");
                     }
-                    3 => self.cycleff(true),
+                    3 => self.cycleff(/* up = */ true),
                     4 => {
                         self.ns = None;
                         self.cmd("background");
@@ -3115,7 +3116,7 @@ impl App {
                             if on { "on" } else { "off" }
                         ));
                     }
-                    15 => self.setopac(true),
+                    15 => self.setopac(/* less = */ true),
                     16 => {
                         let on = !free::enabled();
                         free::set_enabled(on);
@@ -3152,7 +3153,7 @@ impl App {
                             if on { "on" } else { "off" }
                         ));
                     }
-                    _ => self.upcheck(true),
+                    _ => self.upcheck(/* force = */ true),
                 },
                 _ => {}
             }
@@ -3252,8 +3253,8 @@ impl App {
             return;
         }
         match k.code {
-            KeyCode::Up if k.modifiers.contains(Km::ALT) => self.jump(true),
-            KeyCode::Down if k.modifiers.contains(Km::ALT) => self.jump(false),
+            KeyCode::Up if k.modifiers.contains(Km::ALT) => self.jump(/* up = */ true),
+            KeyCode::Down if k.modifiers.contains(Km::ALT) => self.jump(/* up = */ false),
             KeyCode::Char('f') if ct => self.fs = Some((String::new(), 0)),
             KeyCode::Char('d') if ct && self.inp.is_empty() => self.quit = true,
             KeyCode::Esc => {
@@ -3293,10 +3294,10 @@ impl App {
             KeyCode::Char('z' | 'Z')
                 if ct && (k.modifiers.contains(Km::SHIFT) || k.code == KeyCode::Char('Z')) =>
             {
-                self.undo(true)
+                self.undo(/* re = */ true)
             }
-            KeyCode::Char('z') if ct => self.undo(false),
-            KeyCode::Char('y') if ct => self.undo(true),
+            KeyCode::Char('z') if ct => self.undo(/* re = */ false),
+            KeyCode::Char('y') if ct => self.undo(/* re = */ true),
             KeyCode::Char('o') if ct => {
                 self.open = !self.open;
                 self.to = self.t
@@ -3390,8 +3391,8 @@ impl App {
                     .filter(|&e| e != self.cur)
                     .unwrap_or(self.nch())
             }
-            KeyCode::Up if self.vmove(true) => {}
-            KeyCode::Down if self.vmove(false) => {}
+            KeyCode::Up if self.vmove(/* up = */ true) => {}
+            KeyCode::Down if self.vmove(/* up = */ false) => {}
             KeyCode::Up => {
                 if self.hist.is_empty() {
                     return;
@@ -3473,6 +3474,7 @@ pub fn localfiles(q: &str) -> Vec<String> {
     let mut all = vec![];
     let mut st = vec![root.clone()];
     while let Some(d) = st.pop() {
+        // lint-allow(swallowed-error): folders that cannot be read are skipped in the file picker
         let Ok(rd) = std::fs::read_dir(&d) else {
             continue;
         };
@@ -4365,7 +4367,7 @@ pub fn heat(n: u8) -> Color {
 
 /// A screen of the interface: it draws a frame from the app state and can handle keys.
 pub trait V {
-    /// Draws one frame from the app state `a`.
+    /// Paints one frame on every tick (~33 ms); `a` is read-only here, so changes belong in `key`.
     fn draw(&mut self, f: &mut Frame, a: &App);
     /// Handles a key before the app does; returns `true` when it was used.
     fn key(&mut self, _k: &KeyEvent, _a: &mut App) -> bool {
@@ -4404,7 +4406,7 @@ pub fn run<T: V + Clone>(mut v: T) -> io::Result<()> {
     let _ = execute!(out, ratatui::crossterm::event::EnableBracketedPaste);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        let _ = restore();
+        restore_logged();
         sys::opacity_back();
         sys::log_panic_to(&sys::panic_log(), &p.to_string());
         eprintln!("noname: panic saved to {}", sys::panic_log().display());
@@ -4478,7 +4480,7 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
         || args.iter().any(|x| x == "--codex")
         || std::env::var("NONAME_ENGINE").is_ok_and(|x| x == "codex");
     if args.iter().any(|x| x == "--codemode" || x == "--code-mode") {
-        live::setcodemode(true);
+        live::setcodemode(/* on = */ true);
     }
     let args: Vec<String> = args
         .into_iter()
@@ -4505,14 +4507,14 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
     let mut pv: Option<u64> = None;
     let mut sk = 0u32;
     let shot = std::env::var("NONAME_SHOT").ok();
-    sys::catch_ctrlc(true);
+    sys::catch_ctrlc(/* on = */ true);
     upd::cleanup();
     if std::env::var("NONAME_MOCK").is_err()
         && upd::managed().is_none()
         && upd::enabled()
         && upd::due()
     {
-        a.upcheck(false);
+        a.upcheck(/* force = */ false);
     }
     let st = Instant::now();
     let mut done = 0u64;
@@ -4552,6 +4554,7 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
                 let k = if p.contains("{}") { 3 } else { 15 };
                 if a.t % k == 0 {
                     let f = p.replace("{}", &format!("{:05}", a.t / 3));
+                    // lint-allow(drop-call-result): screenshots are a best-effort debug aid, a failed one must not stop the session
                     let _ = std::fs::write(f, html(term.current_buffer_mut(), cp));
                 }
             }
@@ -4741,13 +4744,13 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
                         if m.modifiers
                             .contains(ratatui::crossterm::event::KeyModifiers::ALT) =>
                     {
-                        a.opacstep(false, false)
+                        a.opacstep(/* less = */ false, /* wrap = */ false)
                     }
                     MouseEventKind::ScrollDown
                         if m.modifiers
                             .contains(ratatui::crossterm::event::KeyModifiers::ALT) =>
                     {
-                        a.opacstep(true, false)
+                        a.opacstep(/* less = */ true, /* wrap = */ false)
                     }
                     MouseEventKind::Down(MouseButton::Right)
                         if rclick()
@@ -4825,8 +4828,8 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
     }
     // give the terminal back before stopping claude (that can take a second), so a
     // second ctrl+c or mouse movement in that time does not land in a half-restored screen
-    sys::catch_ctrlc(false);
-    let _ = restore();
+    sys::catch_ctrlc(/* on = */ false);
+    restore_logged();
     Ok(if std::env::var("NONAME_MOCK").is_ok() {
         String::new()
     } else {
@@ -4897,7 +4900,7 @@ fn bye() {
     // hold stdout until the process exits, so the drawing loop cannot paint over the shell
     let o = io::stdout();
     let _g = o.lock();
-    let _ = restore();
+    restore_logged();
     sys::opacity_back();
     if let Ok(s) = SID.lock()
         && !s.is_empty()
@@ -5003,6 +5006,7 @@ fn tidy(ls: Vec<String>) -> String {
 fn copy(t: &str) -> bool {
     let t = t.replace(PSEN, "");
     let _ = write!(io::stdout(), "\x1b]52;c;{}\x07", img::b64(t.as_bytes()));
+    // lint-allow(drop-call-result): the OSC 52 copy is best effort and setclip below reports whether the copy worked
     let _ = io::stdout().flush();
     sys::setclip(&t)
 }
@@ -5023,7 +5027,7 @@ pub fn bars() -> [bool; 3] {
     use std::sync::atomic::Ordering::Relaxed;
     let mut m = BSET.load(Relaxed);
     if m == u8::MAX {
-        m = bmask(&std::fs::read_to_string(sys::cfgfile("bars")).unwrap_or_default());
+        m = bmask(&readopt(sys::cfgfile("bars")).unwrap_or_default());
         BSET.store(m, Relaxed);
     }
     [m & 1 != 0, m & 2 != 0, m & 4 != 0]
@@ -5050,11 +5054,7 @@ fn hidset(cur: &str, k: &str, on: bool) -> String {
 /// Turns footer bar `i` on or off and saves the choice.
 pub fn setbar(i: usize, on: bool) {
     let f = sys::cfgfile("bars");
-    let hid = hidset(
-        &std::fs::read_to_string(&f).unwrap_or_default(),
-        BKEY[i],
-        on,
-    );
+    let hid = hidset(&readopt(&f).unwrap_or_default(), BKEY[i], on);
     BSET.store(bmask(&hid), std::sync::atomic::Ordering::Relaxed);
     wcfg(&f, hid);
 }
@@ -5101,7 +5101,7 @@ static LSET: [std::sync::atomic::AtomicU8; 6] =
     [const { std::sync::atomic::AtomicU8::new(u8::MAX) }; 6];
 
 fn layload() -> Vec<(String, String)> {
-    laypairs(&std::fs::read_to_string(sys::cfgfile("layout")).unwrap_or_default())
+    laypairs(&readopt(sys::cfgfile("layout")).unwrap_or_default())
 }
 
 fn laypairs(s: &str) -> Vec<(String, String)> {
@@ -5142,12 +5142,36 @@ pub fn setlay(i: usize, v: usize) {
     LSET[i].store(v as u8, std::sync::atomic::Ordering::Relaxed);
     let f = sys::cfgfile("layout");
     let (k, opts) = LAYOUT[i];
-    let body = layset(&std::fs::read_to_string(&f).unwrap_or_default(), k, opts[v]);
+    let body = layset(&readopt(&f).unwrap_or_default(), k, opts[v]);
     wcfg(&f, body);
+}
+
+/// Reads a text file; `None` when it is missing (the normal case) and, after a message on stderr, when it cannot be read.
+fn readopt(p: impl AsRef<std::path::Path>) -> Option<String> {
+    let p = p.as_ref();
+    match std::fs::read_to_string(p) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => {
+            eprintln!("noname: cannot read {}: {e}", p.display());
+            None
+        }
+    }
+}
+
+/// Removes a file; a file that is already gone is fine, any other failure is reported on stderr.
+fn rmfile(p: impl AsRef<std::path::Path>) {
+    let p = p.as_ref();
+    if let Err(e) = std::fs::remove_file(p)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("noname: cannot remove {}: {e}", p.display());
+    }
 }
 
 fn wcfg(f: &str, b: impl AsRef<[u8]>) {
     if let Some(d) = std::path::Path::new(f).parent() {
+        // lint-allow(drop-call-result): when the folder cannot be made the save below fails too, and config saves are best effort
         let _ = std::fs::create_dir_all(d);
     }
     let _ = sys::save(f, b);
@@ -5177,10 +5201,7 @@ pub fn rclick() -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let mut m = RCLICK.load(Relaxed);
     if m == u8::MAX {
-        m = (std::fs::read_to_string(sys::cfgfile("rclick"))
-            .unwrap_or_default()
-            .trim()
-            == "on") as u8;
+        m = (readopt(sys::cfgfile("rclick")).unwrap_or_default().trim() == "on") as u8;
         RCLICK.store(m, Relaxed);
     }
     m == 1
@@ -5195,7 +5216,7 @@ pub fn setrclick(on: bool) {
 
 /// The saved default effort, or `None` to leave it to Claude.
 pub fn defeff() -> Option<&'static str> {
-    let v = std::fs::read_to_string(sys::cfgfile("effort")).unwrap_or_default();
+    let v = readopt(sys::cfgfile("effort")).unwrap_or_default();
     EFF.iter().copied().find(|x| *x == v.trim())
 }
 
@@ -5207,16 +5228,14 @@ pub fn setdefeff(e: Option<&str>) {
             wcfg(&f, e);
         }
         None => {
-            let _ = std::fs::remove_file(&f);
+            rmfile(&f);
         }
     }
 }
 
 /// Index in `MODES` of the saved default permission mode, if one is set.
 pub fn defmode() -> Option<usize> {
-    std::fs::read_to_string(modefile())
-        .ok()
-        .and_then(|x| modeidx(&x))
+    readopt(modefile()).and_then(|x| modeidx(&x))
 }
 
 /// Path of the file that stores the chosen animated background.
@@ -5259,8 +5278,8 @@ fn editor(s: &str) -> Option<String> {
                 "vi".into()
             }
         });
-    sys::hold_int(true);
-    let _ = restore();
+    sys::hold_int(/* on = */ true);
+    restore_logged();
     let mut v = ed.split_whitespace();
     let ok = std::process::Command::new(v.next().unwrap_or("vi"))
         .args(v)
@@ -5280,13 +5299,9 @@ fn editor(s: &str) -> Option<String> {
     );
     let _ = execute!(out, ratatui::crossterm::event::EnableBracketedPaste);
     TERM_ON.store(true, std::sync::atomic::Ordering::SeqCst);
-    sys::hold_int(false);
-    let r = if ok {
-        std::fs::read_to_string(&f).ok()
-    } else {
-        None
-    };
-    let _ = std::fs::remove_file(&f);
+    sys::hold_int(/* on = */ false);
+    let r = if ok { readopt(&f) } else { None };
+    rmfile(&f);
     r
 }
 
@@ -5446,6 +5461,13 @@ mod ctrlc_tests {
 /// True while noname has the terminal (raw mode, alternate screen, pushed title and keys).
 static TERM_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `restore()` for places that cannot return the error: reports it on stderr.
+fn restore_logged() {
+    if let Err(e) = restore() {
+        eprintln!("noname: cannot restore the terminal: {e}");
+    }
+}
+
 /// Gives the terminal back. Runs once per take-over: a second call (end of the loop, then
 /// run(), a signal or a panic) does nothing, so the title and keyboard stacks of the
 /// shell around noname are not popped twice.
@@ -5470,7 +5492,10 @@ fn restore() -> io::Result<()> {
 fn setup<T: V>(v: &mut T, a: &mut App, s: &str) {
     if let Some((x, n)) = s.split_once('+') {
         setup(v, a, x);
-        for _ in 0..n.parse::<u32>().unwrap_or(0) {
+        for _ in 0..n
+            .parse::<u32>()
+            .expect("the step count after + is a number")
+        {
             a.step()
         }
         return;
@@ -5981,7 +6006,7 @@ mod fix_tests {
 
     #[test]
     fn wcfg_writes_atomically() {
-        let d = std::env::temp_dir().join(format!("noname-wcfg-{}", std::process::id()));
+        let d = crate::scratch::Scratch::new("wcfg");
         let f = d.join("sub").join("x");
         let fs = f.to_string_lossy().to_string();
         wcfg(&fs, "a");
@@ -5991,7 +6016,6 @@ mod fix_tests {
             .map(|r| r.count())
             .unwrap_or(0);
         assert_eq!(n, 1);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

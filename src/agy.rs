@@ -23,6 +23,7 @@ pub(crate) fn cfg_model() -> String {
             .iter()
             .find_map(|k| v[*k].as_str().filter(|m| !m.is_empty()).map(String::from))
     })
+    // lint-allow(result-to-default): no settings file or an unreadable one just means the default name
     .unwrap_or_else(|| "antigravity".into())
 }
 
