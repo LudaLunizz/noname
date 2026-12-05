@@ -21,7 +21,7 @@ pub enum Mode {
     Off,
     /// Moved to the move folder.
     Move,
-    /// Deleted.
+    /// Deleted for good, with no copy kept.
     Delete,
 }
 
@@ -55,6 +55,7 @@ impl Mode {
 
 /// The saved choice; `off` when nothing was chosen.
 pub fn mode() -> Mode {
+    // lint-allow(result-to-default): no file or an unreadable one means the choice was never made, so off
     std::fs::read_to_string(sys::cfgfile("clear-files")).map_or(Mode::Off, |s| Mode::parse(&s))
 }
 
@@ -66,6 +67,7 @@ pub fn set_mode(m: Mode) {
 /// The folder sessions are moved to: the saved one, or `cleared-sessions` in the config folder.
 pub fn folder() -> String {
     std::fs::read_to_string(sys::cfgfile("clear-folder"))
+        // lint-allow(swallowed-error): no file or an unreadable one means no folder was chosen, so the default
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -99,10 +101,14 @@ pub fn set_folder(f: &str) -> Result<String, String> {
 
 fn save(k: &str, v: &str) {
     let f = sys::cfgfile(k);
-    if let Some(d) = Path::new(&f).parent() {
-        let _ = std::fs::create_dir_all(d);
+    if let Some(d) = Path::new(&f).parent()
+        && let Err(e) = std::fs::create_dir_all(d)
+    {
+        eprintln!("noname: cannot create {}: {e}", d.display());
     }
-    let _ = sys::save(&f, v);
+    if let Err(e) = sys::save(&f, v) {
+        eprintln!("noname: cannot save {f}: {e}");
+    }
 }
 
 /// Claude's own folder (`CLAUDE_CONFIG_DIR` or `~/.claude`).
@@ -263,9 +269,8 @@ mod tests {
 
     const SID: &str = "0123abcd-0000-4000-8000-00000000beef";
 
-    fn tree() -> PathBuf {
-        let b =
-            std::env::temp_dir().join(format!("noname-sweep-{}-{}", std::process::id(), rand()));
+    fn tree() -> crate::scratch::Scratch {
+        let b = crate::scratch::Scratch::new("sweep");
         let w = |p: &str| {
             let p = b.join(p);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -282,31 +287,23 @@ mod tests {
         b
     }
 
-    fn rand() -> u64 {
-        use std::hash::{BuildHasher, Hasher};
-        std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish()
-    }
-
     #[test]
     fn finds_only_the_sessions_files() {
         let b = tree();
-        let mut v: Vec<String> = files(&b, SID)
+        let mut v: Vec<String> = files(b.path(), SID)
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect();
         v.sort();
         assert_eq!(v.len(), 5, "{v:?}");
         assert!(v.iter().all(|p| p.contains(SID)));
-        std::fs::remove_dir_all(b).unwrap();
     }
 
     #[test]
     fn move_keeps_the_layout_and_leaves_the_rest() {
         let b = tree();
         let to = b.join("out");
-        let s = run(&b, SID, Mode::Move, &to);
+        let s = run(b.path(), SID, Mode::Move, &to);
         assert!(s.starts_with("moved 5 items"), "{s}");
         let d = std::fs::read_dir(&to)
             .unwrap()
@@ -323,18 +320,16 @@ mod tests {
         assert!(b.join("projects/-home-a/memory/MEMORY.md").exists());
         assert!(b.join("projects/-home-a/other.jsonl").exists());
         assert!(b.join("plans/keep.md").exists());
-        std::fs::remove_dir_all(b).unwrap();
     }
 
     #[test]
     fn delete_removes_only_the_session() {
         let b = tree();
-        let s = run(&b, SID, Mode::Delete, &b.join("unused"));
+        let s = run(b.path(), SID, Mode::Delete, &b.join("unused"));
         assert!(s.starts_with("deleted 5 items"), "{s}");
-        assert!(files(&b, SID).is_empty());
+        assert!(files(b.path(), SID).is_empty());
         assert!(b.join("projects/-home-a/memory/MEMORY.md").exists());
         assert!(!b.join("unused").exists());
-        std::fs::remove_dir_all(b).unwrap();
     }
 
     #[test]

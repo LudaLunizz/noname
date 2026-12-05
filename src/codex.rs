@@ -86,6 +86,7 @@ fn cfg_model() -> String {
     let h =
         std::env::var("CODEX_HOME").unwrap_or_else(|_| format!("{}/.codex", crate::sys::home()));
     std::fs::read_to_string(format!("{h}/config.toml"))
+        // lint-allow(swallowed-error): no readable config file means the engine's own default model
         .ok()
         .and_then(|f| {
             f.lines()
@@ -207,6 +208,7 @@ impl App {
             .unwrap_or_else(cfg_model);
         a.effs = String::new();
         a.bgw = std::fs::read_to_string(crate::bgfile())
+            // lint-allow(swallowed-error): no readable background file just means no background is set
             .ok()
             .and_then(|x| crate::bg::canon(&x))
             .filter(|k| crate::bg::exists(k));
@@ -345,6 +347,7 @@ impl App {
         if let (Some(mut si), Some(p)) = (ch.stdin.take(), inp) {
             thread::spawn(move || {
                 use std::io::Write;
+                // lint-allow(drop-call-result): a child that closed stdin early explains itself on its output
                 let _ = si.write_all(p.as_bytes());
             });
         }
@@ -355,6 +358,7 @@ impl App {
             let tx = tx.clone();
             thread::spawn(move || {
                 for l in BufReader::new(er).lines() {
+                    // lint-allow(swallowed-error): an unreadable pipe ends the stream like end of file
                     let Ok(l) = l else { break };
                     if tx.send(json!({"event": "_stderr", "text": l})).is_err() {
                         break;
@@ -375,6 +379,7 @@ impl App {
                     .ok()
             });
             for l in BufReader::new(out).lines() {
+                // lint-allow(swallowed-error): an unreadable pipe ends the stream like end of file
                 let Ok(l) = l else { break };
                 if let Some(f) = &mut lf {
                     use std::io::Write;

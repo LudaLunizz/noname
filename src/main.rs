@@ -2964,6 +2964,10 @@ fn main() -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "scratch.rs"]
+mod scratch;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3101,10 +3105,10 @@ mod tests {
 
     #[test]
     fn finds_paths_that_exist() {
-        let d = std::env::temp_dir().join(format!("nn-paths-{}", std::process::id()));
+        let d = scratch::Scratch::new("paths");
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::fs::write(d.join("sub/a.rs"), "x").unwrap();
-        let ds = d.to_string_lossy().to_string();
+        let ds = d.path().to_string_lossy().to_string();
         let f = format!("{ds}/sub/a.rs");
         // a file, a file with a line, a folder, a folder in backticks with a dot after it
         assert_eq!(u(&format!("see {f}.")), std::slice::from_ref(&f));
@@ -3130,7 +3134,6 @@ mod tests {
             u("https://example.com/src/main.rs"),
             ["https://example.com/src/main.rs"]
         );
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

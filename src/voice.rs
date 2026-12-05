@@ -84,13 +84,19 @@ pub(crate) fn find(n: &str) -> Option<&'static Model> {
 
 /// The model picked last time, if any.
 pub(crate) fn chosen() -> Option<&'static Model> {
+    // lint-allow(swallowed-error): no choice file, or an unreadable one, means ask again
     find(std::fs::read_to_string(sys::cfgfile("voice")).ok()?.trim())
 }
 
 /// Remembers `m` for the next `/voice`.
-pub(crate) fn choose(m: &Model) {
-    let _ = std::fs::create_dir_all(sys::cfgdir());
-    let _ = sys::save(sys::cfgfile("voice"), m.name);
+pub(crate) fn choose(m: &Model) -> std::io::Result<()> {
+    std::fs::create_dir_all(sys::cfgdir())?;
+    sys::save(sys::cfgfile("voice"), m.name)
+}
+
+/// Best-effort removal of a leftover file or folder; `sweep` retries what is left after a day.
+fn rm(p: &Path) {
+    let _ = std::fs::remove_file(p).or_else(|_| std::fs::remove_dir_all(p));
 }
 
 /// Folder for the engine, the models and the recording: `noname\voice` under `LOCALAPPDATA` on
@@ -117,6 +123,7 @@ fn cli_in(e: &Path, n: &str) -> Option<PathBuf> {
 fn seek(e: &Path, n: &str) -> Option<PathBuf> {
     let n = format!("{n}{}", std::env::consts::EXE_SUFFIX);
     std::iter::once(e.to_path_buf())
+        // lint-allow(swallowed-error): an unreadable engine folder just means the program is not there
         .chain(std::fs::read_dir(e).ok()?.flatten().map(|x| x.path()))
         .map(|d| d.join(&n))
         .find(|p| p.is_file())
@@ -125,7 +132,8 @@ fn seek(e: &Path, n: &str) -> Option<PathBuf> {
 fn unpack(tar: &Path, arc: &Path, d: &Path, n: &str) -> Result<(), String> {
     let e = d.join("engine");
     let t = d.join(format!("engine.{}.tmp", std::process::id()));
-    let _ = std::fs::remove_dir_all(&t);
+    rm(&t);
+    // lint-allow(flattened-error): the error type is a String shown to the user
     std::fs::create_dir_all(&t).map_err(|e| e.to_string())?;
     let ok = Command::new(tar)
         .arg("-xf")
@@ -142,10 +150,11 @@ fn unpack(tar: &Path, arc: &Path, d: &Path, n: &str) -> Result<(), String> {
         && std::fs::write(t.join(".done"), "").is_ok()
         && cli_in(&e, n).is_none()
     {
-        let _ = std::fs::remove_dir_all(&e);
+        rm(&e);
+        // lint-allow(drop-call-result): `cli_in` right below reports a failed move as "could not unpack"
         let _ = std::fs::rename(&t, &e);
     }
-    let _ = std::fs::remove_dir_all(&t);
+    rm(&t);
     if cli_in(&e, n).is_some() {
         Ok(())
     } else {
@@ -187,6 +196,7 @@ pub(crate) fn fetch(m: &'static Model) -> Receiver<Result<(), String>> {
 fn get(m: &Model) -> Result<(), String> {
     let curl = sys::which("curl").ok_or("needs curl")?;
     let d = dir();
+    // lint-allow(flattened-error): the error type is a String shown to the user
     std::fs::create_dir_all(&d).map_err(|e| format!("no voice folder: {e}"))?;
     sweep();
     if cli(m.cli).is_none() {
@@ -195,13 +205,14 @@ fn get(m: &Model) -> Result<(), String> {
         let arc = d.join(format!("{name}.{}.part", std::process::id()));
         dl(&curl, &format!("{WCPP}{name}"), &arc, sha)?;
         let r = unpack(&tar, &arc, &d, m.cli);
-        let _ = std::fs::remove_file(&arc);
+        rm(&arc);
         r?;
     }
     let f = d.join(m.file);
     if !f.is_file() {
         let p = d.join(format!("{}.{}.part", m.file, std::process::id()));
         dl(&curl, m.url, &p, m.sha)?;
+        // lint-allow(flattened-error): the error type is a String shown to the user
         std::fs::rename(&p, &f).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -218,21 +229,20 @@ fn dl(curl: &Path, url: &str, to: &Path, sha: &str) -> Result<(), String> {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    if ok && sha_file(to).as_deref() == Some(sha) {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(to);
-    Err(if ok {
-        format!("{url} does not match its checksum, removed")
-    } else {
-        format!("download failed: {url}")
-    })
+    let why = match ok.then(|| sha_file(to)) {
+        Some(Ok(s)) if s == sha => return Ok(()),
+        Some(Ok(_)) => format!("{url} does not match its checksum, removed"),
+        Some(Err(e)) => format!("could not read the download of {url}: {e}"),
+        None => format!("download failed: {url}"),
+    };
+    rm(to);
+    Err(why)
 }
 
-fn sha_file(p: &Path) -> Option<String> {
+fn sha_file(p: &Path) -> std::io::Result<String> {
     let mut h = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(p).ok()?, &mut h).ok()?;
-    Some(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
+    std::io::copy(&mut std::fs::File::open(p)?, &mut h)?;
+    Ok(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
 }
 
 /// A running microphone recording.
@@ -260,10 +270,11 @@ fn sweep() {
         if !old(&x) {
             continue;
         }
-        if n.starts_with("rec") && n.ends_with(".wav") || n.ends_with(".part") {
-            let _ = std::fs::remove_file(x.path());
-        } else if n.starts_with("engine.") && n.ends_with(".tmp") {
-            let _ = std::fs::remove_dir_all(x.path());
+        if n.starts_with("rec") && n.ends_with(".wav")
+            || n.ends_with(".part")
+            || n.starts_with("engine.") && n.ends_with(".tmp")
+        {
+            rm(&x.path());
         }
     }
 }
@@ -274,9 +285,10 @@ impl Rec {
     #[cfg(unix)]
     pub(crate) fn start() -> Result<Rec, String> {
         let w = wav();
-        let _ = std::fs::create_dir_all(dir());
+        // lint-allow(flattened-error): the error type is a String shown to the user
+        std::fs::create_dir_all(dir()).map_err(|e| format!("no voice folder: {e}"))?;
         sweep();
-        let _ = std::fs::remove_file(&w);
+        rm(&w);
         let ws = w.to_string_lossy().to_string();
         let tries: [(&str, Vec<&str>); 3] = [
             (
@@ -309,6 +321,7 @@ impl Rec {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
+            // lint-allow(flattened-error): the error type is a String shown to the user
             .map_err(|e| format!("could not record: {e}"))?;
         crate::live::track_child(&ch);
         Ok(Rec {
@@ -320,7 +333,8 @@ impl Rec {
     /// Starts recording 16 kHz mono through the Windows MCI wave device.
     #[cfg(windows)]
     pub(crate) fn start() -> Result<Rec, String> {
-        let _ = std::fs::create_dir_all(dir());
+        // lint-allow(flattened-error): the error type is a String shown to the user
+        std::fs::create_dir_all(dir()).map_err(|e| format!("no voice folder: {e}"))?;
         sweep();
         mci("close nnrec");
         if mci("open new type waveaudio alias nnrec") != 0 {
@@ -356,7 +370,7 @@ impl Rec {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let r = run(m, &w);
-            let _ = std::fs::remove_file(&w);
+            rm(&w);
             let _ = tx.send(r);
         });
         rx
@@ -370,7 +384,7 @@ impl Drop for Rec {
             let _ = self.ch.kill();
             let _ = self.ch.wait();
             crate::live::untrack_pid(self.ch.id() as i32);
-            let _ = std::fs::remove_file(wav());
+            rm(&wav());
         }
         #[cfg(windows)]
         mci("close nnrec");
@@ -411,6 +425,7 @@ fn run(m: &Model, w: &Path) -> Result<String, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
+        // lint-allow(flattened-error): the error type is a String shown to the user
         .map_err(|e| format!("could not run {}: {e}", m.cli))?;
     let t = clean(&String::from_utf8_lossy(&o.stdout));
     if t.is_empty() {
@@ -447,13 +462,15 @@ impl crate::App {
             return;
         }
         if self.vrec.is_some() {
-            self.vstop(true);
+            self.vstop(/* go = */ true);
             return;
         }
         let m = if a.is_empty() {
             chosen()
         } else if let Some(m) = find(a) {
-            choose(m);
+            if let Err(e) = choose(m) {
+                self.toast(format!("voice  could not remember {}  {e}", m.name));
+            }
             Some(m)
         } else {
             self.toast(format!("unknown voice model  {a}"));
@@ -570,17 +587,17 @@ mod tests {
 
     #[test]
     fn an_engine_counts_only_once_unpacked_completely() {
-        let d = std::env::temp_dir().join(format!("nn-voice-eng-{}", std::process::id()));
+        let s = crate::scratch::Scratch::new("voice-eng");
+        let d = s.path();
         let b = d.join("Release");
         std::fs::create_dir_all(&b).unwrap();
         let n = format!("whisper-cli{}", std::env::consts::EXE_SUFFIX);
         std::fs::write(b.join(&n), "").unwrap();
-        assert_eq!(seek(&d, "whisper-cli"), Some(b.join(&n)));
-        assert!(cli_in(&d, "whisper-cli").is_none());
+        assert_eq!(seek(d, "whisper-cli"), Some(b.join(&n)));
+        assert!(cli_in(d, "whisper-cli").is_none());
         std::fs::write(d.join(".done"), "").unwrap();
-        assert_eq!(cli_in(&d, "whisper-cli"), Some(b.join(&n)));
-        assert!(cli_in(&d, "parakeet-cli").is_none());
-        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(cli_in(d, "whisper-cli"), Some(b.join(&n)));
+        assert!(cli_in(d, "parakeet-cli").is_none());
     }
 
     #[test]
@@ -594,12 +611,12 @@ mod tests {
 
     #[test]
     fn checks_sha_of_a_file() {
-        let p = std::env::temp_dir().join(format!("nn-voice-sha-{}", std::process::id()));
+        let s = crate::scratch::Scratch::new("voice-sha");
+        let p = s.join("abc");
         std::fs::write(&p, b"abc").unwrap();
         assert_eq!(
-            sha_file(&p).as_deref(),
-            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            sha_file(&p).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let _ = std::fs::remove_file(&p);
     }
 }

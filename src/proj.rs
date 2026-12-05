@@ -27,6 +27,40 @@ fn mapfile() -> String {
     sys::cfgfile("session-projects")
 }
 
+/// The text of `p`; a file that is not there yet is empty, any other failure is reported.
+fn read(p: impl AsRef<Path>) -> String {
+    match std::fs::read_to_string(p.as_ref()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            eprintln!("noname: cannot read {}: {e}", p.as_ref().display());
+            String::new()
+        }
+    }
+}
+
+/// Writes `t` to `f` (making its folder first); a failure is reported, the project hint is optional.
+fn put(f: impl AsRef<Path>, t: impl AsRef<[u8]>) {
+    let f = f.as_ref();
+    let r = match f.parent() {
+        Some(d) => std::fs::create_dir_all(d),
+        None => Ok(()),
+    }
+    .and_then(|()| std::fs::write(f, t));
+    if let Err(e) = r {
+        eprintln!("noname: cannot write {}: {e}", f.display());
+    }
+}
+
+/// Removes `p`; a file that is already gone is fine, any other failure is reported.
+fn rm(p: impl AsRef<Path>) {
+    if let Err(e) = std::fs::remove_file(p.as_ref())
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("noname: cannot remove {}: {e}", p.as_ref().display());
+    }
+}
+
 fn expand(p: &str) -> String {
     match p.strip_prefix("~/") {
         Some(r) => format!("{}/{r}", sys::home()),
@@ -63,6 +97,7 @@ pub(crate) fn parse(text: &str) -> Vec<(String, Vec<String>)> {
                 Some(i) => (&g[..i.max(1)], &g[i + 1..]),
                 None => (".", g.as_str()),
             };
+            // lint-allow(swallowed-error): a scan folder that is missing or unreadable just adds no projects
             let Ok(rd) = std::fs::read_dir(dir) else {
                 continue;
             };
@@ -93,7 +128,7 @@ pub(crate) fn parse(text: &str) -> Vec<(String, Vec<String>)> {
 
 /// The known projects from the projects file.
 pub(crate) fn list() -> Vec<(String, Vec<String>)> {
-    parse(&std::fs::read_to_string(file()).unwrap_or_default())
+    parse(&read(file()))
 }
 
 /// Position of `w` in `t` as a whole word (both already lower case).
@@ -148,14 +183,13 @@ pub(crate) fn learn(name: &str) -> (String, bool) {
         return (e.0.clone(), false);
     }
     let f = file();
-    let mut t = std::fs::read_to_string(&f).unwrap_or_default();
+    let mut t = read(&f);
     if !t.is_empty() && !t.ends_with('\n') {
         t.push('\n');
     }
     t += name;
     t.push('\n');
-    let _ = std::fs::create_dir_all(sys::cfgdir());
-    let _ = std::fs::write(&f, t);
+    put(&f, t);
     (name.to_string(), true)
 }
 
@@ -164,8 +198,7 @@ pub(crate) fn of_session(sid: &str) -> Option<String> {
     if sid.is_empty() {
         return None;
     }
-    std::fs::read_to_string(mapfile())
-        .ok()?
+    read(mapfile())
         .lines()
         .filter_map(|l| l.split_once('\t'))
         .rfind(|(s, _)| *s == sid)
@@ -179,15 +212,14 @@ pub(crate) fn save_session(sid: &str, p: &str) {
         return;
     }
     let f = mapfile();
-    let mut t = std::fs::read_to_string(&f).unwrap_or_default();
+    let mut t = read(&f);
     // keep the file small: the newest 2000 lines
     let n = t.lines().count();
     if n > 2000 {
         t = t.lines().skip(n - 2000).map(|l| format!("{l}\n")).collect();
     }
     t += &format!("{sid}\t{p}\n");
-    let _ = std::fs::create_dir_all(sys::cfgdir());
-    let _ = std::fs::write(&f, t);
+    put(&f, t);
 }
 
 fn live_dir() -> String {
@@ -201,10 +233,9 @@ pub(crate) fn announce(p: &str) {
     let d = live_dir();
     let f = format!("{d}/{}", std::process::id());
     if p.is_empty() {
-        let _ = std::fs::remove_file(f);
+        rm(f);
     } else {
-        let _ = std::fs::create_dir_all(&d);
-        let _ = std::fs::write(f, p);
+        put(f, p);
     }
 }
 
@@ -224,7 +255,7 @@ pub(crate) fn others(p: &str) -> usize {
             continue;
         }
         if !Path::new(&format!("/proc/{pid}")).exists() {
-            let _ = std::fs::remove_file(e.path());
+            rm(e.path());
             continue;
         }
         if std::fs::read_to_string(e.path()).is_ok_and(|x| x.trim().eq_ignore_ascii_case(p)) {
@@ -281,11 +312,10 @@ mod tests {
 
     #[test]
     fn scan_adds_folders_with_the_prefix() {
-        let d = std::env::temp_dir().join(format!("nn-proj-{}", std::process::id()));
+        let d = crate::scratch::Scratch::new("proj");
         std::fs::create_dir_all(d.join("project Alpha")).unwrap();
         std::fs::create_dir_all(d.join("other")).unwrap();
-        let p = parse(&format!("scan {}/project *\n", d.display()));
-        let _ = std::fs::remove_dir_all(&d);
+        let p = parse(&format!("scan {}/project *\n", d.path().display()));
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].0, "Alpha");
     }

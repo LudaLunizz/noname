@@ -9,6 +9,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::codex::one;
 
 pub(crate) struct Lv {
     inp: ChildStdin,
@@ -263,6 +264,7 @@ fn rd(r: impl io::Read + Send + 'static) -> Receiver<Value> {
     let (tx, rx) = channel();
     thread::spawn(move || {
         for l in BufReader::new(r).lines() {
+            // lint-allow(swallowed-error): a read error ends the stream like EOF, and the receiver sees the channel close
             let Ok(l) = l else { break };
             if let Ok(v) = serde_json::from_str::<Value>(&l)
                 && tx.send(v).is_err()
@@ -428,15 +430,6 @@ fn rel(p: &str) -> String {
         return r.to_string();
     }
     crate::sys::tilde(p, &h).unwrap_or_else(|| p.to_string())
-}
-
-fn one(s: &str, n: usize) -> String {
-    let l = s.lines().next().unwrap_or("").trim();
-    if l.chars().count() > n {
-        l.chars().take(n).collect::<String>() + "…"
-    } else {
-        l.to_string()
-    }
 }
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -662,7 +655,7 @@ impl App {
         let (id, d) = (t.id.clone(), t.desc.clone());
         if t.kind == 4 {
             if t.st == 0 {
-                self.cmend(&id, "stopped by the user".into(), true);
+                self.cmend(&id, "stopped by the user".into(), /* err = */ true);
                 if let Some(t) = self.tasks.get_mut(i) {
                     t.st = 3;
                 }
@@ -853,6 +846,7 @@ fn b36(mut n: u64) -> String {
 
 fn newest(cwd: &str) -> Option<String> {
     let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(pdir(cwd))
+        // lint-allow(swallowed-error): a project folder that cannot be read has no sessions to resume
         .ok()?
         .filter_map(|e| e.ok())
         .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
@@ -927,6 +921,7 @@ impl App {
         a.wk = work_token().map(|_| ());
         a.work = TOK.lock().ok().is_some_and(|t| t.is_some());
         a.bgw = std::fs::read_to_string(crate::bgfile())
+            // lint-allow(swallowed-error): no background file simply means no background is set
             .ok()
             .and_then(|x| crate::bg::canon(&x))
             .filter(|k| crate::bg::exists(k));
@@ -1134,6 +1129,7 @@ impl App {
     fn send(&mut self, v: Value) {
         if let Some(l) = &mut self.lv {
             let _ = writeln!(l.inp, "{v}");
+            // lint-allow(drop-call-result): a dead claude is noticed through its closed output, not here
             let _ = l.inp.flush();
         }
     }
@@ -1176,6 +1172,7 @@ impl App {
             let st: Value = std::fs::read_to_string(format!("{dir}/stats-cache.json"))
                 .ok()
                 .and_then(|x| serde_json::from_str(&x).ok())
+                // lint-allow(result-to-default): a missing or unreadable stats cache is recomputed from the sessions
                 .unwrap_or(Value::Null);
             let after = st["lastComputedDate"]
                 .as_str()
@@ -1252,8 +1249,8 @@ impl App {
                     n.t = self.t;
                     n.hist = std::mem::take(&mut self.hist);
                     n.pst = std::mem::take(&mut self.pst);
-                    // the old claude is stopped when the old state is dropped here, so its files are
-                    // no longer written when the move or delete starts
+                    // assigning drops the previous state, which stops its claude before the sweep starts,
+                    // so nothing writes to the files while they are moved or deleted
                     *self = n;
                     if !old.is_empty() {
                         self.swr = crate::sweep::start(&old);
@@ -1440,9 +1437,11 @@ impl App {
             if id == cur {
                 continue;
             }
+            // lint-allow(swallowed-error): a session file without a readable mtime cannot be ordered, skip it
             let Ok(m) = e.metadata().and_then(|m| m.modified()) else {
                 continue;
             };
+            // lint-allow(swallowed-error): an unreadable session file is left out of the list
             let Ok(f) = std::fs::read_to_string(&p) else {
                 continue;
             };
@@ -1462,6 +1461,7 @@ impl App {
                 {
                     continue;
                 }
+                // lint-allow(swallowed-error): a line that is not JSON is not an event, skip it
                 let Ok(o) = serde_json::from_str::<Value>(l) else {
                     continue;
                 };
@@ -1620,7 +1620,7 @@ impl App {
             self.lanswer('n');
         }
         if self.qa.is_some() {
-            self.qdone(false);
+            self.qdone(/* ok = */ false);
         }
         for b in self.bs.iter_mut() {
             if let B::Tl(t) = b
@@ -1670,7 +1670,7 @@ impl App {
             .map(|l| l.cms.iter().map(|c| c.tid.clone()).collect())
             .unwrap_or_default();
         for id in &ids {
-            self.cmend(id, why.to_string(), true);
+            self.cmend(id, why.to_string(), /* err = */ true);
         }
         let now = self.t.max(1);
         for t in self.tasks.iter_mut().filter(|t| t.st == 0) {
@@ -2205,8 +2205,8 @@ impl App {
                         self.subact(&tu, a);
                     }
                 }
-                crate::cm::Ev::Done(x) => self.cmend(&tid, x, false),
-                crate::cm::Ev::Fail(x) => self.cmend(&tid, x, true),
+                crate::cm::Ev::Done(x) => self.cmend(&tid, x, /* err = */ false),
+                crate::cm::Ev::Fail(x) => self.cmend(&tid, x, /* err = */ true),
             }
         }
     }
@@ -3022,6 +3022,7 @@ impl App {
     }
 
     fn load(&mut self, sid: &str, cwd: &str) {
+        // lint-allow(swallowed-error): a transcript that cannot be read leaves the chat as it is
         let Ok(f) = std::fs::read_to_string(format!("{}/{sid}.jsonl", pdir(cwd))) else {
             return;
         };
@@ -3030,6 +3031,7 @@ impl App {
         }
         let keep = std::mem::take(&mut self.bs);
         for l in f.lines() {
+            // lint-allow(swallowed-error): a line that is not JSON is not an event, skip it
             let Ok(o) = serde_json::from_str::<Value>(l) else {
                 continue;
             };
@@ -3141,6 +3143,7 @@ impl App {
                     .find(|o| sv(o, "uuid") == u)
                     .map(|o| sv(&o, "parentUuid"))
             })
+            // lint-allow(result-to-default): without the transcript the fork resumes the session as a whole
             .unwrap_or_default();
         let mut ex = base.clone();
         if !par.is_empty() && !sid.is_empty() {

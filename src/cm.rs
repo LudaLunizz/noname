@@ -326,6 +326,7 @@ impl Run {
         self.pos += k as u64;
         self.part.extend_from_slice(&b);
         for l in lines(&mut self.part) {
+            // lint-allow(swallowed-error): a line that is not JSON is not a transcript event, skip it
             let Ok(v) = serde_json::from_str::<Value>(&l) else {
                 continue;
             };
@@ -542,6 +543,13 @@ fn slash(t: &str) -> Option<Instant> {
         .then(Instant::now)
 }
 
+#[cfg(unix)]
+/// Writes `b` to the terminal and flushes it so a bracketed paste reaches the program whole.
+fn feed(w: &mut impl io::Write, b: &[u8]) -> io::Result<()> {
+    w.write_all(b)?;
+    w.flush()
+}
+
 fn save(dir: &std::path::Path, n: &mut usize, imgs: &[(&str, &[u8])]) -> io::Result<Vec<PathBuf>> {
     let mut v = vec![];
     for (m, b) in imgs {
@@ -567,6 +575,7 @@ impl Sess {
             std::env::temp_dir().join(format!("noname-cs-{}-{}", std::process::id(), &id[..8]));
         std::fs::create_dir_all(&dir)?;
         let sig = dir.join("stop");
+        // lint-allow(drop-call-result): usually absent, and a stale stop file at worst ends the first turn early
         let _ = std::fs::remove_file(&sig);
         let mut a: Vec<String> = vec![
             if resume.is_some() {
@@ -586,6 +595,7 @@ impl Sess {
             Some((save(&dir, &mut nimg, imgs)?, first.to_string()))
         };
         let tr = PathBuf::from(format!("{}/{id}.jsonl", crate::live::pdir_pub(cwd)));
+        // lint-allow(result-to-default): a transcript that does not exist yet starts reading at 0
         let pos = std::fs::metadata(&tr).map(|m| m.len()).unwrap_or(0);
         let (ch, m, ps) = pty(&a, cwd, &sig)?;
         let w = std::fs::File::from(m.try_clone()?);
@@ -618,12 +628,12 @@ impl Sess {
     }
 
     fn put(&mut self, b: &[u8]) {
-        use std::io::Write;
-        let _ = self.w.write_all(b);
-        let _ = self.w.flush();
+        // lint-allow(drop-call-result): a dead terminal is noticed through the child exiting, not here
+        let _ = feed(&mut self.w, b);
     }
 
     pub(crate) fn send(&mut self, t: &str, imgs: &[(&str, &[u8])]) {
+        // lint-allow(drop-call-result): the stop file is usually absent, and a stale one is removed by poll
         let _ = std::fs::remove_file(&self.sig);
         self.sd = None;
         self.busy = true;
@@ -631,6 +641,7 @@ impl Sess {
         self.t0 = Instant::now();
         self.us.clear();
         self.sl = slash(t);
+        // lint-allow(result-to-default): when the images cannot be saved the text is still sent
         let fs = save(&self.dir, &mut self.nimg, imgs).unwrap_or_default();
         self.typein(&fs, t);
     }
@@ -647,20 +658,20 @@ impl Sess {
             format!(" {}", clean(t))
         };
         b.push(format!("\x1b[200~{t}\x1b[201~"));
+        // lint-allow(swallowed-error): without a second handle to the terminal there is nothing to type into
         let Ok(mut w) = self.w.try_clone() else {
             return;
         };
         let gap = if fs.is_empty() { 0 } else { 300 };
         std::thread::spawn(move || {
-            use std::io::Write;
             for p in b {
-                let _ = w.write_all(p.as_bytes());
-                let _ = w.flush();
+                // lint-allow(drop-call-result): a dead terminal is noticed through the child exiting, not here
+                let _ = feed(&mut w, p.as_bytes());
                 std::thread::sleep(Duration::from_millis(gap));
             }
             std::thread::sleep(Duration::from_millis(250));
-            let _ = w.write_all(b"\r");
-            let _ = w.flush();
+            // lint-allow(drop-call-result): a dead terminal is noticed through the child exiting, not here
+            let _ = feed(&mut w, b"\r");
         });
     }
 
@@ -712,6 +723,7 @@ impl Sess {
 
     fn read(&mut self, out: &mut Vec<Se>) {
         use std::io::{Read, Seek, SeekFrom};
+        // lint-allow(swallowed-error): the transcript appears only after the first turn, so absence is normal
         let Ok(mut f) = std::fs::File::open(&self.tr) else {
             return;
         };
@@ -720,12 +732,14 @@ impl Sess {
             return;
         }
         let mut b = vec![];
+        // lint-allow(swallowed-error): a failed read is retried from the same position on the next poll
         let Ok(k) = f.take(n - self.pos).read_to_end(&mut b) else {
             return;
         };
         self.pos += k as u64;
         self.part.extend_from_slice(&b);
         for l in lines(&mut self.part) {
+            // lint-allow(swallowed-error): a line that is not JSON is not a transcript event, skip it
             let Ok(mut v) = serde_json::from_str::<Value>(&l) else {
                 continue;
             };
@@ -789,12 +803,14 @@ impl Sess {
         let stop = self.sig.exists();
         self.read(&mut out);
         if stop && !self.busy {
+            // lint-allow(drop-call-result): a stop file that stays is seen and removed on the next poll
             let _ = std::fs::remove_file(&self.sig);
         }
         if stop && self.busy {
             let sd = *self.sd.get_or_insert_with(Instant::now);
             if sd.elapsed().as_millis() >= 400 {
                 self.read(&mut out);
+                // lint-allow(drop-call-result): a stop file that stays is seen and removed on the next poll
                 let _ = std::fs::remove_file(&self.sig);
                 self.end(&mut out);
             }
@@ -870,6 +886,7 @@ impl Sess {
 impl Drop for Sess {
     fn drop(&mut self) {
         crate::live::reap_pub(&mut self.ch);
+        // lint-allow(drop-call-result): cleanup in drop has nowhere to report, the folder is in the temp dir
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -878,6 +895,7 @@ impl Drop for Run {
     fn drop(&mut self) {
         #[cfg(unix)]
         crate::live::reap_pub(&mut self.ch);
+        // lint-allow(drop-call-result): cleanup in drop has nowhere to report, the folder is in the temp dir
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

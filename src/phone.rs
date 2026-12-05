@@ -31,8 +31,10 @@ fn me() -> String {
 pub(crate) fn arm() -> Result<Ph, String> {
     let d = dir();
     for s in ["text", "done", "audio"] {
+        // lint-allow(flattened-error): arm's error is a String that the window shows to the user
         std::fs::create_dir_all(d.join(s)).map_err(|e| format!("{}: {e}", d.join(s).display()))?;
     }
+    // lint-allow(flattened-error): arm's error is a String that the window shows to the user
     std::fs::write(d.join("target"), me()).map_err(|e| e.to_string())?;
     #[cfg(not(windows))]
     let _ = std::process::Command::new("systemctl")
@@ -50,8 +52,11 @@ pub(crate) fn arm() -> Result<Ph, String> {
 /// Stops receiving; the target file is removed only when it still names this window.
 pub(crate) fn disarm() {
     let t = dir().join("target");
-    if std::fs::read_to_string(&t).is_ok_and(|s| s.trim() == me()) {
-        let _ = std::fs::remove_file(t);
+    if std::fs::read_to_string(&t).is_ok_and(|s| s.trim() == me())
+        && let Err(e) = std::fs::remove_file(&t)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("noname: cannot remove {}: {e}", t.display());
     }
 }
 
@@ -96,7 +101,10 @@ fn take(d: &std::path::Path) -> Got {
         if std::fs::rename(&p, &to).is_err() {
             continue;
         }
-        let t = std::fs::read_to_string(&to).unwrap_or_default();
+        let t = std::fs::read_to_string(&to).unwrap_or_else(|e| {
+            eprintln!("noname: cannot read {}: {e}", to.display());
+            String::new()
+        });
         let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
         if !t.is_empty() {
             return Got::Text(t);
@@ -111,17 +119,15 @@ mod tests {
 
     #[test]
     fn takes_oldest_and_moves_it() {
-        let d = std::env::temp_dir().join(format!("nn-phone-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::Scratch::new("phone");
         std::fs::create_dir_all(d.join("text")).unwrap();
         std::fs::create_dir_all(d.join("done")).unwrap();
         std::fs::write(d.join("text/2.txt"), "second").unwrap();
         std::fs::write(d.join("text/1.txt"), " hello\n  there ").unwrap();
         std::fs::write(d.join("text/0.part"), "not yet").unwrap();
-        assert!(matches!(take(&d), Got::Text(t) if t == "hello there"));
+        assert!(matches!(take(d.path()), Got::Text(t) if t == "hello there"));
         assert!(d.join("done/1.txt").exists());
-        assert!(matches!(take(&d), Got::Text(t) if t == "second"));
-        assert!(matches!(take(&d), Got::None));
-        let _ = std::fs::remove_dir_all(&d);
+        assert!(matches!(take(d.path()), Got::Text(t) if t == "second"));
+        assert!(matches!(take(d.path()), Got::None));
     }
 }

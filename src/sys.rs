@@ -10,6 +10,7 @@ use std::process::{Child, Command};
 pub fn tmp_write(name: &str, b: &[u8]) -> Option<PathBuf> {
     use std::io::Write;
     let f = std::env::temp_dir().join(name);
+    // lint-allow(drop-call-result): when the removal fails, create_new below fails and returns None
     let _ = std::fs::remove_file(&f);
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
@@ -29,6 +30,7 @@ pub(crate) fn save(p: impl AsRef<std::path::Path>, b: impl AsRef<[u8]>) -> std::
         .and_then(|mut f| f.write_all(b.as_ref()).and_then(|_| f.sync_all()))
         .and_then(|_| std::fs::rename(&t, p));
     if r.is_err() {
+        // lint-allow(drop-call-result): the write error in r is returned, a leftover temp file matters less
         let _ = std::fs::remove_file(&t);
     }
     r
@@ -82,6 +84,7 @@ pub fn panic_log() -> PathBuf {
 pub fn log_panic_to(path: &std::path::Path, what: &str) {
     use std::io::Write;
     if let Some(d) = path.parent() {
+        // lint-allow(drop-call-result): already panicking with nowhere to report, the open below fails the same way
         let _ = std::fs::create_dir_all(d);
     }
     let t = std::time::SystemTime::now()
@@ -598,6 +601,7 @@ fn stat(p: PathBuf) -> Option<bool> {
                         let _ = r.send(p.exists());
                     }
                 })
+                // lint-allow(swallowed-error): no stat thread means no answer, which callers already treat as unknown
                 .ok()?;
             s.0 = Some(tx);
         }
@@ -919,6 +923,7 @@ pub fn setclip(t: &str) -> bool {
     };
     if let Some(mut i) = ch.stdin.take() {
         use std::io::Write;
+        // lint-allow(drop-call-result): the clipboard tool may exit before reading, and launching it is all this reports
         let _ = i.write_all(t.as_bytes());
     }
     std::thread::spawn(move || ch.wait());
@@ -1104,6 +1109,7 @@ fn others(want: &str) -> bool {
         if pid == me
             || std::fs::read_to_string(format!("/proc/{pid}/comm"))
                 .map(|c| c.trim() != "noname")
+                // lint-allow(result-to-default): a process that vanished mid-scan is simply not another noname
                 .unwrap_or(true)
         {
             return false;
@@ -1144,8 +1150,10 @@ pub fn opacity_apply(pct: u8) -> bool {
             if std::fs::metadata(&f).is_err() {
                 let Some(cur) = gget(&t) else { return false };
                 if let Some(d) = std::path::Path::new(&f).parent() {
+                    // lint-allow(drop-call-result): best effort, a failed save only means no restore later
                     let _ = std::fs::create_dir_all(d);
                 }
+                // lint-allow(drop-call-result): best effort, a failed save only means no restore later
                 let _ = std::fs::write(&f, cur);
             }
             match t {
@@ -1153,7 +1161,7 @@ pub fn opacity_apply(pct: u8) -> bool {
                 _ => gput(&t, &format!("true {}", 100 - pct.min(100))),
             }
         }
-        Tm::Kt(id) => kt(id, v, false),
+        Tm::Kt(id) => kt(id, v, /* tog = */ false),
         Tm::Al(id) => al(&["config", "-w", id, &format!("window.opacity={v:.2}")]),
     };
     if ok {
@@ -1172,11 +1180,12 @@ pub fn opacity_restore() {
             if let Ok(s) = std::fs::read_to_string(&f)
                 && gput(&t, s.trim())
             {
+                // lint-allow(drop-call-result): a leftover file is overwritten or removed by the next restore
                 let _ = std::fs::remove_file(&f);
             }
         }
         Tm::Kt(id) if p > 0 => {
-            kt(id, p as f32 / 100.0, true);
+            kt(id, p as f32 / 100.0, /* tog = */ true);
         }
         Tm::Al(id) if p > 0 => {
             al(&["config", "-w", id, "--reset"]);
@@ -1226,17 +1235,16 @@ mod tests {
             let m = std::fs::metadata(&f).unwrap().permissions().mode();
             assert_eq!(m & 0o777, 0o600);
         }
-        let _ = std::fs::remove_file(f);
+        std::fs::remove_file(f).unwrap();
     }
 
     #[test]
     fn panic_report_is_appended_not_overwritten() {
-        let d = std::env::temp_dir().join(format!("noname-panic-{}", std::process::id()));
+        let d = crate::scratch::Scratch::new("panic");
         let f = d.join("sub").join("panic.log");
         log_panic_to(&f, "panicked at src/a.rs:1:2");
         log_panic_to(&f, "panicked at src/b.rs:3:4");
         let s = std::fs::read_to_string(&f).unwrap();
-        let _ = std::fs::remove_dir_all(&d);
         assert!(s.contains("src/a.rs:1:2") && s.contains("src/b.rs:3:4"));
         assert_eq!(s.matches("] noname ").count(), 2);
     }
@@ -1329,8 +1337,7 @@ mod tests {
     #[test]
     fn exec_bit_counts_as_launcher() {
         use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("noname-runs-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let d = crate::scratch::Scratch::new("runs");
         let f = d.join("plain");
         std::fs::write(&f, "x").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -1341,8 +1348,7 @@ mod tests {
         std::os::unix::fs::symlink(d.join("x.desktop"), &k).unwrap();
         std::fs::write(d.join("x.desktop"), "x").unwrap();
         assert!(runs(&k));
-        assert!(!runs(&d));
-        let _ = std::fs::remove_dir_all(&d);
+        assert!(!runs(d.path()));
     }
 
     #[cfg(not(windows))]

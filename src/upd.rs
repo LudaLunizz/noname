@@ -78,16 +78,28 @@ pub fn enabled() -> bool {
     std::env::var("NONAME_NO_UPDATE").is_err()
         && std::fs::read_to_string(sys::cfgfile("autoupdate"))
             .map(|s| s.trim() != "off")
+            // lint-allow(result-to-default): no config file yet, or an unreadable one, leaves updates on
             .unwrap_or(true)
 }
 
 /// Turns automatic updates on or off and saves the choice in the `autoupdate` config file.
 pub fn set_enabled(on: bool) {
-    let f = sys::cfgfile("autoupdate");
+    // lint-allow(drop-call-result): the caller has no way to show it; the old setting simply stays
+    let _ = save_cfg("autoupdate", if on { "on" } else { "off" });
+}
+
+/// Saves `text` in the config file `name`, creating the config folder first.
+fn save_cfg(name: &str, text: &str) -> std::io::Result<()> {
+    let f = sys::cfgfile(name);
     if let Some(d) = Path::new(&f).parent() {
-        let _ = std::fs::create_dir_all(d);
+        std::fs::create_dir_all(d)?;
     }
-    let _ = sys::save(&f, if on { "on" } else { "off" });
+    sys::save(&f, text)
+}
+
+/// Best-effort removal of a leftover file or folder; the next update retries what is left.
+fn rm(p: &Path) {
+    let _ = std::fs::remove_file(p).or_else(|_| std::fs::remove_dir_all(p));
 }
 
 fn now() -> u64 {
@@ -102,6 +114,7 @@ pub fn due() -> bool {
     let last = std::fs::read_to_string(sys::cfgfile("update-check"))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
+        // lint-allow(result-to-default): no stamp yet, or a garbled one, means a check is due
         .unwrap_or(0);
     now().saturating_sub(last) >= EVERY
 }
@@ -151,7 +164,7 @@ fn out(c: &mut Command) -> String {
 pub fn cleanup() {
     #[cfg(windows)]
     if let Ok(e) = std::env::current_exe() {
-        let _ = std::fs::remove_file(e.with_extension("old.exe"));
+        rm(&e.with_extension("old.exe"));
     }
 }
 
@@ -168,13 +181,14 @@ struct Lock(PathBuf);
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        rm(&self.0);
     }
 }
 
 fn lock_at(p: &Path) -> Option<Lock> {
     use std::io::Write;
     if let Some(d) = p.parent() {
+        // lint-allow(drop-call-result): a failed create shows up as the open below failing
         let _ = std::fs::create_dir_all(d);
     }
     for _ in 0..2 {
@@ -188,7 +202,7 @@ fn lock_at(p: &Path) -> Option<Lock> {
                 return Some(Lock(p.to_path_buf()));
             }
             Err(_) if stale(p) => {
-                let _ = std::fs::remove_file(p);
+                rm(p);
             }
             Err(_) => return None,
         }
@@ -199,6 +213,7 @@ fn lock_at(p: &Path) -> Option<Lock> {
 fn stale(p: &Path) -> bool {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
+        // lint-allow(swallowed-error): a lock whose age cannot be read does not count as stale
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_some_and(|e| e.as_secs() > 2 * 3600)
@@ -224,11 +239,8 @@ fn run(force: bool) -> Up {
         return Up::Skip("needs git and cargo".into());
     };
     let c = cache();
-    let f = sys::cfgfile("update-check");
-    if let Some(d) = Path::new(&f).parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = sys::save(&f, now().to_string());
+    // lint-allow(drop-call-result): a stamp that cannot be saved only means the next start checks again
+    let _ = save_cfg("update-check", &now().to_string());
     if c.join(".git").is_dir() {
         if !ok(Command::new(&git)
             .arg("-C")
@@ -238,8 +250,9 @@ fn run(force: bool) -> Up {
             return Up::Fail("could not reach github".into());
         }
     } else {
-        let _ = std::fs::remove_dir_all(&c);
+        rm(&c);
         if let Some(p) = c.parent() {
+            // lint-allow(drop-call-result): a failed create makes the clone below fail and report it
             let _ = std::fs::create_dir_all(p);
         }
         if !ok(Command::new(&git).args(["clone", "--quiet", URL]).arg(&c)) {
@@ -308,7 +321,7 @@ fn swap(nb: &Path, me: &Path) -> std::io::Result<()> {
     let tmp = me.with_extension(format!("new.{}", std::process::id()));
     let r = put(nb, me, &tmp);
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        rm(&tmp);
     }
     r
 }
@@ -327,13 +340,14 @@ fn put(nb: &Path, me: &Path, tmp: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let old = {
         let o = me.with_extension("old.exe");
-        let _ = std::fs::remove_file(&o);
+        rm(&o);
         std::fs::rename(me, &o)?;
         o
     };
     let r = std::fs::rename(tmp, me);
     #[cfg(windows)]
     if r.is_err() {
+        // lint-allow(drop-call-result): `r` already holds the failure; this only tries to put the old binary back
         let _ = std::fs::rename(&old, me);
     }
     r
@@ -343,6 +357,7 @@ fn newer(a: &str, b: &str) -> bool {
     let p = |s: &str| {
         s.trim_start_matches('v')
             .split(['.', '-'])
+            // lint-allow(result-to-default): a part of a tag that is not a number sorts as 0
             .map(|x| x.parse::<u64>().unwrap_or(0))
             .collect::<Vec<_>>()
     };
@@ -356,11 +371,8 @@ fn release() -> Up {
     let Some(tar) = sys::which("tar") else {
         return Up::Skip("needs tar".into());
     };
-    let f = sys::cfgfile("update-check");
-    if let Some(d) = Path::new(&f).parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = sys::save(&f, now().to_string());
+    // lint-allow(drop-call-result): a stamp that cannot be saved only means the next start checks again
+    let _ = save_cfg("update-check", &now().to_string());
     let api =
         URL.replace("https://github.com/", "https://api.github.com/repos/") + "/releases/latest";
     let j = out(Command::new(&curl).args([
@@ -407,13 +419,13 @@ fn release() -> Up {
         return Up::Fail("no checksum in the release, not installed".into());
     };
     let d = cache().with_file_name(format!("dl-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(cache().with_file_name("dl"));
-    let _ = std::fs::remove_dir_all(&d);
+    rm(&cache().with_file_name("dl"));
+    rm(&d);
     if std::fs::create_dir_all(&d).is_err() {
         return Up::Fail("no cache folder".into());
     }
     let r = fetch(&curl, &tar, &url, &want, &d, &name, tag);
-    let _ = std::fs::remove_dir_all(&d);
+    rm(&d);
     r
 }
 
@@ -484,34 +496,32 @@ mod tests {
 
     #[test]
     fn only_one_update_runs_at_a_time() {
-        let d = std::env::temp_dir().join(format!("nn-upd-lock-{}", std::process::id()));
-        let p = d.join("update.lock");
+        let s = crate::scratch::Scratch::new("upd-lock");
+        let p = s.join("update.lock");
         let a = lock_at(&p).unwrap();
         assert!(lock_at(&p).is_none());
         drop(a);
         assert!(!p.exists());
         assert!(lock_at(&p).is_some());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn swap_puts_the_new_binary_in_place() {
-        let d = std::env::temp_dir().join(format!("nn-upd-swap-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let s = crate::scratch::Scratch::new("upd-swap");
+        let d = s.path();
         let (nb, me) = (d.join("nb"), d.join("me.exe"));
         std::fs::write(&nb, "new").unwrap();
         std::fs::write(&me, "old").unwrap();
         swap(&nb, &me).unwrap();
         assert_eq!(std::fs::read_to_string(&me).unwrap(), "new");
         assert!(swap(&d.join("missing"), &me).is_err());
-        let left: Vec<_> = std::fs::read_dir(&d)
+        let left: Vec<_> = std::fs::read_dir(d)
             .unwrap()
             .flatten()
             .map(|x| x.file_name().to_string_lossy().to_string())
             .filter(|n| n.contains(".new."))
             .collect();
         assert!(left.is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -524,14 +534,13 @@ mod tests {
 
     #[test]
     fn a_replaced_binary_is_seen() {
-        let d = std::env::temp_dir().join(format!("nn-gone-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
+        let s = crate::scratch::Scratch::new("upd-gone");
+        let d = s.path();
         assert!(gone(&d.join("noname (deleted)")));
         // a real file of that name, and a plain path, are not
         std::fs::write(d.join("x (deleted)"), "").unwrap();
         assert!(!gone(&d.join("x (deleted)")));
         assert!(!gone(&d.join("noname")));
         assert!(!replaced());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 }
