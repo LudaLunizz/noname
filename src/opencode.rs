@@ -86,8 +86,14 @@ fn parse_cmds(config: &str, skills: &str) -> Vec<(String, String)> {
 /// opencode's own TUI commands that have a CLI twin; only the opencode engine lists them.
 pub(crate) fn builtins() -> Vec<(String, String)> {
     [
-        ("models", "list models; /models PROVIDER filters, /models PROVIDER/MODEL switches"),
-        ("sessions", "list opencode sessions (go back with /resume ID)"),
+        (
+            "models",
+            "list models; /models PROVIDER filters, /models PROVIDER/MODEL switches",
+        ),
+        (
+            "sessions",
+            "list opencode sessions (go back with /resume ID)",
+        ),
         ("agents", "list opencode agents"),
         ("mcps", "list MCP servers and their state"),
         ("stats", "token usage and cost"),
@@ -429,13 +435,22 @@ mod tests {
 
     #[test]
     fn builtins_map_to_cli() {
-        assert_eq!(cli_args("sessions", ""), Some(vec!["session".into(), "list".into()]));
-        assert_eq!(cli_args("models", "opencode"), Some(vec!["models".into(), "opencode".into()]));
+        assert_eq!(
+            cli_args("sessions", ""),
+            Some(vec!["session".into(), "list".into()])
+        );
+        assert_eq!(
+            cli_args("models", "opencode"),
+            Some(vec!["models".into(), "opencode".into()])
+        );
         assert_eq!(cli_args("stats", "x"), Some(vec!["stats".into()]));
         assert_eq!(cli_args("researcher", ""), None);
         assert!(builtins().iter().all(|(n, _)| cli_args(n, "").is_some()));
         let a = ["agent".to_string(), "list".into()];
-        assert_eq!(clean(&a, "build (primary)\n  [\n  {\n  }\n]\nplan (primary)\n"), "build (primary)\nplan (primary)");
+        assert_eq!(
+            clean(&a, "build (primary)\n  [\n  {\n  }\n]\nplan (primary)\n"),
+            "build (primary)\nplan (primary)"
+        );
     }
 
     #[test]
