@@ -3136,15 +3136,18 @@ impl App {
             .map(|d| d.to_string_lossy().to_string())
             .unwrap_or_default();
         let par = std::fs::read_to_string(format!("{}/{sid}.jsonl", pdir(&cwd)))
+            // lint-allow(swallowed-error): an unreadable transcript aborts the rewind with a toast below
             .ok()
             .and_then(|f| {
                 f.lines()
                     .filter_map(|l| serde_json::from_str::<Value>(l).ok())
                     .find(|o| sv(o, "uuid") == u)
                     .map(|o| sv(&o, "parentUuid"))
-            })
-            // lint-allow(result-to-default): without the transcript the fork resumes the session as a whole
-            .unwrap_or_default();
+            });
+        let Some(par) = par.or_else(|| sid.is_empty().then(String::new)) else {
+            self.toast("rewind failed: the message is not in the session transcript");
+            return;
+        };
         let mut ex = base.clone();
         if !par.is_empty() && !sid.is_empty() {
             ex.extend([

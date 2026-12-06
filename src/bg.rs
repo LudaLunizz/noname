@@ -573,8 +573,7 @@ impl Bg {
                 }
             }
             Some(p) => {
-                // lint-allow(swallowed-error): a poisoned lock means the pty reader panicked, so skip drawing this frame
-                let Ok(ps) = p.ps.lock() else { return };
+                let ps = p.ps.lock().unwrap_or_else(|e| e.into_inner());
                 let sc = ps.screen();
                 for y in 0..a.height {
                     for x in 0..a.width {

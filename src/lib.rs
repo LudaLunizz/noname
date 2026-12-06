@@ -1185,6 +1185,9 @@ impl App {
     /// Advances one tick: runs background polls, timers and update checks, then plays the next scripted step or pumps the live engine.
     pub fn step(&mut self) {
         self.t += 1;
+        if let Some(e) = cfgerr() {
+            self.toast(e);
+        }
         self.dlgsync();
         self.fpoll();
         if let Some((s, true)) = self.tk
@@ -3081,8 +3084,11 @@ impl App {
                     0 if upd::managed().is_some() => {}
                     0 => {
                         let on = !upd::enabled();
-                        upd::set_enabled(on);
-                        self.toast(format!("auto-update  {}", if on { "on" } else { "off" }));
+                        match upd::set_enabled(on) {
+                            Ok(()) => self
+                                .toast(format!("auto-update  {}", if on { "on" } else { "off" })),
+                            Err(e) => self.toast(format!("auto-update not saved: {e}")),
+                        }
                     }
                     1 => {
                         self.ns = None;
@@ -5169,12 +5175,21 @@ fn rmfile(p: impl AsRef<std::path::Path>) {
     }
 }
 
+static CFGERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 fn wcfg(f: &str, b: impl AsRef<[u8]>) {
-    if let Some(d) = std::path::Path::new(f).parent() {
-        // lint-allow(drop-call-result): when the folder cannot be made the save below fails too, and config saves are best effort
-        let _ = std::fs::create_dir_all(d);
+    let r = match std::path::Path::new(f).parent() {
+        Some(d) => std::fs::create_dir_all(d).and_then(|()| sys::save(f, b)),
+        None => sys::save(f, b),
+    };
+    if let Err(e) = r {
+        let mut g = CFGERR.lock().unwrap_or_else(|p| p.into_inner());
+        *g = Some(format!("setting not saved ({f}): {e}"));
     }
-    let _ = sys::save(f, b);
+}
+
+fn cfgerr() -> Option<String> {
+    CFGERR.lock().unwrap_or_else(|p| p.into_inner()).take()
 }
 
 /// Path of the file that stores the default permission mode.

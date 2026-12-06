@@ -83,9 +83,8 @@ pub fn enabled() -> bool {
 }
 
 /// Turns automatic updates on or off and saves the choice in the `autoupdate` config file.
-pub fn set_enabled(on: bool) {
-    // lint-allow(drop-call-result): the caller has no way to show it; the old setting simply stays
-    let _ = save_cfg("autoupdate", if on { "on" } else { "off" });
+pub fn set_enabled(on: bool) -> std::io::Result<()> {
+    save_cfg("autoupdate", if on { "on" } else { "off" })
 }
 
 /// Saves `text` in the config file `name`, creating the config folder first.
@@ -346,9 +345,16 @@ fn put(nb: &Path, me: &Path, tmp: &Path) -> std::io::Result<()> {
     };
     let r = std::fs::rename(tmp, me);
     #[cfg(windows)]
-    if r.is_err() {
-        // lint-allow(drop-call-result): `r` already holds the failure; this only tries to put the old binary back
-        let _ = std::fs::rename(&old, me);
+    if let Err(e) = &r
+        && let Err(b) = std::fs::rename(&old, me)
+    {
+        return Err(std::io::Error::new(
+            e.kind(),
+            format!(
+                "{e}; restoring the old binary failed too ({b}), it is at {}",
+                old.display()
+            ),
+        ));
     }
     r
 }
