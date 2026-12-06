@@ -59,6 +59,8 @@ noname --opencode   # use opencode as the engine (one `opencode run` per message
 noname --agy        # use the Antigravity CLI as the engine (one `agy -p` per message)
 ```
 
+With `--opencode` the `/` menu also lists opencode's own commands `/models` (`/models provider/model` switches), `/sessions`, `/agents`, `/mcps` and `/stats`, plus its custom commands and skills.
+
 The other engines run one process per message. They cannot ask for permission, so allow trusted commands in their own config or use auto / bypass mode. Debug any engine with `NONAME_ENGINE_LOG=/tmp/events.log`.
 
 Other flags go straight to `claude`.

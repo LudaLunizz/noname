@@ -1021,6 +1021,7 @@ impl App {
                     format!("start a new {} thread", self.eng()),
                 )];
                 if self.is_opencode() {
+                    v.extend(crate::opencode::builtins());
                     v.extend(crate::opencode::cmds());
                 }
                 v

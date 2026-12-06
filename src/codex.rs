@@ -457,6 +457,22 @@ impl App {
             _ if self.is_agy() && matches!(c, "model" | "effort" | "usage" | "quota" | "config" | "settings" | "logout" | "help" | "mcp" | "permissions" | "plan" | "agents" | "skills" | "hooks") => {
                 self.toast(format!("/{c} is an agy menu command: start noname with --model, --effort or --agent instead"))
             }
+            // a model id has a slash, a provider filter has none
+            "models" if self.is_opencode() && arg.trim().contains('/') => {
+                let m = arg.trim().to_string();
+                if let Some(x) = &mut self.cx {
+                    match x.args.iter().position(|a| a == "-m") {
+                        Some(i) if i + 1 < x.args.len() => x.args[i + 1] = m.clone(),
+                        _ => x.args.extend(["-m".to_string(), m.clone()]),
+                    }
+                }
+                self.toast(format!("next message runs on {m}"));
+                self.mname = m;
+            }
+            _ if self.is_opencode() && let Some(v) = crate::opencode::cli_args(c, arg.trim()) => {
+                crate::opencode::run_cli(v);
+                self.toast(format!("/{c}: asking opencode..."));
+            }
             // opencode and agy know their own commands and skills (/researcher, /deep-research, ...): let them run them
             _ if (self.is_opencode() || self.is_agy()) && crate::opencode::split_cmd(&format!("/{r}")).is_some() => self.csubmit(format!("/{r}")),
             _ => self.toast(format!("/{c} is not available with {}", self.eng())),
@@ -464,6 +480,11 @@ impl App {
     }
 
     pub(crate) fn cpump(&mut self) {
+        if self.is_opencode() {
+            for t in crate::opencode::take_out() {
+                self.bs.push(B::T(format!("```\n{t}\n```")));
+            }
+        }
         let evs: Vec<Value> = match self.cx.as_ref().and_then(|c| c.rx.as_ref()) {
             Some(r) => r.try_iter().collect(),
             None => return,
