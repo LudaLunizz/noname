@@ -83,6 +83,79 @@ fn parse_cmds(config: &str, skills: &str) -> Vec<(String, String)> {
     v
 }
 
+/// opencode's own TUI commands that have a CLI twin; only the opencode engine lists them.
+pub(crate) fn builtins() -> Vec<(String, String)> {
+    [
+        ("models", "list models; /models PROVIDER filters, /models PROVIDER/MODEL switches"),
+        ("sessions", "list opencode sessions (go back with /resume ID)"),
+        ("agents", "list opencode agents"),
+        ("mcps", "list MCP servers and their state"),
+        ("stats", "token usage and cost"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect()
+}
+
+static OC_OUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+
+/// The `opencode` CLI arguments for one of `builtins` with its argument, or None.
+pub(crate) fn cli_args(c: &str, arg: &str) -> Option<Vec<String>> {
+    let v: &[&str] = match c {
+        "models" => &["models"],
+        "sessions" => &["session", "list"],
+        "agents" => &["agent", "list"],
+        "mcps" => &["mcp", "list"],
+        "stats" => &["stats"],
+        _ => return None,
+    };
+    let mut v: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+    if c == "models" && !arg.is_empty() {
+        v.push(arg.to_string());
+    }
+    Some(v)
+}
+
+/// Runs `opencode ARGS` in the background (these take one or two seconds); `take_out` hands
+/// the cleaned output over once it is in.
+pub(crate) fn run_cli(args: Vec<String>) {
+    std::thread::spawn(move || {
+        let o = Command::new(crate::sys::bin("opencode"))
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output();
+        let t = match o {
+            Ok(o) => {
+                let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+                t.push_str(&String::from_utf8_lossy(&o.stderr));
+                t
+            }
+            Err(e) => format!("opencode {}: {e}", args.join(" ")),
+        };
+        let t = clean(&args, &crate::live::strip_pub(&t));
+        OC_OUT.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+    });
+}
+
+/// Output of finished `run_cli` calls, oldest first.
+pub(crate) fn take_out() -> Vec<String> {
+    std::mem::take(&mut *OC_OUT.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Trims the output; `agent list` prints every permission rule as JSON, so only the
+/// unindented name lines are kept.
+fn clean(args: &[String], t: &str) -> String {
+    let t = t.trim();
+    if args.first().is_some_and(|a| a == "agent") {
+        return t
+            .lines()
+            .filter(|l| !l.starts_with([' ', '\t', '[', ']', '{', '}']))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    t.to_string()
+}
+
 /// `/name args` -> (`name`, `args`), for running an opencode command or skill with `--command`.
 pub(crate) fn split_cmd(x: &str) -> Option<(&str, &str)> {
     let r = x.strip_prefix('/')?;
@@ -352,6 +425,17 @@ mod tests {
             ]
         );
         assert!(parse_cmds("", "error").is_empty());
+    }
+
+    #[test]
+    fn builtins_map_to_cli() {
+        assert_eq!(cli_args("sessions", ""), Some(vec!["session".into(), "list".into()]));
+        assert_eq!(cli_args("models", "opencode"), Some(vec!["models".into(), "opencode".into()]));
+        assert_eq!(cli_args("stats", "x"), Some(vec!["stats".into()]));
+        assert_eq!(cli_args("researcher", ""), None);
+        assert!(builtins().iter().all(|(n, _)| cli_args(n, "").is_some()));
+        let a = ["agent".to_string(), "list".into()];
+        assert_eq!(clean(&a, "build (primary)\n  [\n  {\n  }\n]\nplan (primary)\n"), "build (primary)\nplan (primary)");
     }
 
     #[test]
