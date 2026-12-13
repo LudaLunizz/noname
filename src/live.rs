@@ -1410,12 +1410,20 @@ impl App {
                 .and_then(|x| serde_json::from_str(&x).ok())
                 // lint-allow(result-to-default): a missing or unreadable stats cache is recomputed from the sessions
                 .unwrap_or(Value::Null);
+            // sessions /clear moved away are read too; the cache misses them from the day of the first move on
+            let (first, moved) = crate::usage::moved(&crate::sweep::folder());
+            let st = match first {
+                Some(f) => crate::usage::trim(&st, f - 1),
+                None => st,
+            };
             let after = st["lastComputedDate"]
                 .as_str()
                 .and_then(crate::usage::day_of)
                 .unwrap_or(today - 1)
                 .min(today - 1);
-            let lv = crate::usage::live(&dir, after, tz);
+            let mut roots = vec![std::path::PathBuf::from(format!("{dir}/projects"))];
+            roots.extend(moved);
+            let lv = crate::usage::live(&roots, after, tz);
             let all = crate::usage::merge(&st, &lv, today);
             if let Some(k) = &mut self.pk {
                 k.st = all;

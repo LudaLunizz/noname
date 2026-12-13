@@ -468,13 +468,80 @@ fn dur(ms: u64) -> String {
     }
 }
 
+/// One user or assistant log line after the counted days: its day, `uuid`, tool calls and model tokens.
+struct Rec {
+    dy: i64,
+    uuid: Option<String>,
+    tools: u64,
+    usage: Option<(String, [u64; 4])>,
+}
+
+/// A log file's first and last time and its lines after the counted days.
+type Scan = (Option<i64>, i64, Vec<Rec>);
+
+fn scan(f: &std::path::Path, after: i64, tz: i64) -> Scan {
+    let (mut first, mut last, mut recs) = (None, 0, vec![]);
+    let Ok(txt) = std::fs::read_to_string(f) else {
+        return (first, last, recs);
+    };
+    for line in txt.lines() {
+        let Some(i) = line.find("\"timestamp\":\"") else {
+            continue;
+        };
+        let Some(ts) = line.get(i + 13..i + 13 + 24) else {
+            continue;
+        };
+        let Some(t) = epoch(ts) else { continue };
+        first.get_or_insert(t);
+        last = last.max(t);
+        let dy = (t + tz).div_euclid(86_400);
+        if dy <= after {
+            continue;
+        }
+        // lint-allow(swallowed-error): a log line that is not JSON (a half-written tail) is skipped
+        let Ok(o) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let kind = o["type"].as_str().unwrap_or("");
+        if kind != "user" && kind != "assistant" {
+            continue;
+        }
+        let mut r = Rec {
+            dy,
+            uuid: o["uuid"].as_str().map(str::to_string),
+            tools: 0,
+            usage: None,
+        };
+        let m = &o["message"];
+        if kind == "assistant" {
+            r.tools = m["content"].as_array().map_or(0, |c| {
+                c.iter().filter(|x| x["type"] == "tool_use").count() as u64
+            });
+            let model = m["model"].as_str().unwrap_or("");
+            let u = &m["usage"];
+            if u.is_object() && !model.is_empty() && !model.starts_with('<') {
+                let v = [
+                    u["input_tokens"].as_u64().unwrap_or(0),
+                    u["output_tokens"].as_u64().unwrap_or(0),
+                    u["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                    u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                ];
+                r.usage = Some((model.to_string(), v));
+            }
+        }
+        recs.push(r);
+    }
+    (first, last, recs)
+}
+
 /// What the logs of the days after Claude Code's last count add to its `stats-cache.json`: the day entries,
 /// token sums per model, sessions, messages, the longest session and the start hours. `after` is the last
 /// counted day (days since 1970, local time), `tz` the offset of local time from UTC in seconds.
-/// Like Claude Code, only `<dir>/projects` is read. Each log line counts once, by its `uuid`.
-pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
+/// `roots` are the log folders: `<dir>/projects` like Claude Code, plus the `projects` folders /clear moved away.
+/// Each log line counts once, by its `uuid`.
+pub(crate) fn live(roots: &[std::path::PathBuf], after: i64, tz: i64) -> Value {
     let mut files = vec![];
-    let mut todo = vec![std::path::PathBuf::from(format!("{dir}/projects"))];
+    let mut todo = roots.to_vec();
     let from = (after + 1) * 86_400;
     while let Some(d) = todo.pop() {
         // lint-allow(swallowed-error): a log folder that vanished or is unreadable adds no days
@@ -518,71 +585,44 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
     let (mut sessions, mut msgs) = (0u64, 0u64);
     let mut hours: std::collections::BTreeMap<i64, u64> = Default::default();
     let mut longest: Option<(u64, String, String, u64)> = None;
-    for f in files {
-        // lint-allow(swallowed-error): a log removed or unreadable since listing adds nothing to the count
-        let Ok(txt) = std::fs::read_to_string(&f) else {
-            continue;
-        };
+    // reading and parsing is the slow part (gigabytes once /clear moved sessions away), so files are read in parallel
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let chunk = files.len().div_ceil(n).max(1);
+    let scans: Vec<Scan> = std::thread::scope(|sc| {
+        let hs: Vec<_> = files
+            .chunks(chunk)
+            .map(|c| sc.spawn(move || c.iter().map(|f| scan(f, after, tz)).collect::<Vec<_>>()))
+            .collect();
+        hs.into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for (f, (first, last, recs)) in files.iter().zip(scans) {
         let sub = f.components().any(|c| c.as_os_str() == "subagents");
         let sid = f
             .file_stem()
             .map(|x| x.to_string_lossy().to_string())
             .unwrap_or_default();
-        let (mut first, mut last): (Option<i64>, i64) = (None, 0);
         let (mut n_new, mut today_days) = (0u64, std::collections::BTreeSet::new());
-        for line in txt.lines() {
-            let Some(i) = line.find("\"timestamp\":\"") else {
-                continue;
-            };
-            let Some(ts) = line.get(i + 13..i + 13 + 24) else {
-                continue;
-            };
-            let Some(t) = epoch(ts) else { continue };
-            first.get_or_insert(t);
-            last = last.max(t);
-            let dy = (t + tz).div_euclid(86_400);
-            if dy <= after {
-                continue;
-            }
-            // lint-allow(swallowed-error): a log line that is not JSON (a half-written tail) is skipped
-            let Ok(o) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let kind = o["type"].as_str().unwrap_or("");
-            if kind != "user" && kind != "assistant" {
-                continue;
-            }
-            if let Some(u) = o["uuid"].as_str()
-                && !seen.insert(u.to_string())
+        for r in recs {
+            if let Some(u) = r.uuid
+                && !seen.insert(u)
             {
                 continue;
             }
-            let e = days.entry(dy).or_default();
+            let e = days.entry(r.dy).or_default();
             e.msgs += 1;
             n_new += 1;
-            today_days.insert(dy);
+            today_days.insert(r.dy);
             if !sub {
                 msgs += 1;
             }
-            let m = &o["message"];
-            if kind == "assistant" {
-                e.tools += m["content"].as_array().map_or(0, |c| {
-                    c.iter().filter(|x| x["type"] == "tool_use").count() as u64
-                });
-                let model = m["model"].as_str().unwrap_or("");
-                let u = &m["usage"];
-                if u.is_object() && !model.is_empty() && !model.starts_with('<') {
-                    let v = [
-                        u["input_tokens"].as_u64().unwrap_or(0),
-                        u["output_tokens"].as_u64().unwrap_or(0),
-                        u["cache_read_input_tokens"].as_u64().unwrap_or(0),
-                        u["cache_creation_input_tokens"].as_u64().unwrap_or(0),
-                    ];
-                    *e.tok.entry(model.to_string()).or_default() += v.iter().sum::<u64>();
-                    let s = usage.entry(model.to_string()).or_default();
-                    for (a, b) in s.iter_mut().zip(v) {
-                        *a += b;
-                    }
+            e.tools += r.tools;
+            if let Some((model, v)) = r.usage {
+                *e.tok.entry(model.clone()).or_default() += v.iter().sum::<u64>();
+                let s = usage.entry(model).or_default();
+                for (a, b) in s.iter_mut().zip(v) {
+                    *a += b;
                 }
             }
         }
@@ -650,6 +690,97 @@ pub(crate) fn live(dir: &str, after: i64, tz: i64) -> Value {
         );
     }
     Value::Object(v)
+}
+
+/// The `projects` folders /clear moved to `folder` (as `<YYYY-MM-DD>_<session>/projects`) and the day of the first move.
+pub(crate) fn moved(folder: &str) -> (Option<i64>, Vec<std::path::PathBuf>) {
+    let mut first = None;
+    let mut roots = vec![];
+    for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        let Some(d) = n
+            .get(..10)
+            .and_then(day)
+            .filter(|_| n.get(10..11) == Some("_"))
+        else {
+            continue;
+        };
+        first = Some(first.map_or(d, |f: i64| f.min(d)));
+        roots.push(e.path().join("projects"));
+    }
+    (first, roots)
+}
+
+/// Claude Code's cache cut back to the days up to `cut`. Its later days miss the sessions /clear moved away,
+/// so `live` recounts them from the logs. Totals lose what the dropped days added; each model's
+/// in / out / cache split shrinks by the share of its tokens on those days.
+// shortcut: hourCounts keep the dropped days (the cache has no hours per day), so start hours count a few twice
+pub(crate) fn trim(st: &Value, cut: i64) -> Value {
+    if !st["lastComputedDate"]
+        .as_str()
+        .and_then(day)
+        .is_some_and(|d| d > cut)
+    {
+        return st.clone();
+    }
+    let late = |d: &&Value| d["date"].as_str().and_then(day).is_some_and(|x| x > cut);
+    let n = |x: &Value, k: &str| x[k].as_u64().unwrap_or(0);
+    let mut o = st.clone();
+    let acts = st["dailyActivity"].as_array().cloned().unwrap_or_default();
+    for (t, k) in [
+        ("totalMessages", "messageCount"),
+        ("totalSessions", "sessionCount"),
+    ] {
+        let gone: u64 = acts.iter().filter(late).map(|d| n(d, k)).sum();
+        o[t] = n(st, t).saturating_sub(gone).into();
+    }
+    let mut gone: std::collections::BTreeMap<String, u64> = Default::default();
+    for d in st["dailyModelTokens"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(late)
+    {
+        for (m, x) in d["tokensByModel"].as_object().into_iter().flatten() {
+            *gone.entry(m.clone()).or_default() += x.as_u64().unwrap_or(0);
+        }
+    }
+    for (m, g) in gone {
+        let u = &st["modelUsage"][&m];
+        let all = tokens(u);
+        if all == 0 {
+            continue;
+        }
+        let keep = all.saturating_sub(g);
+        for k in [
+            "inputTokens",
+            "outputTokens",
+            "cacheReadInputTokens",
+            "cacheCreationInputTokens",
+        ] {
+            let v = u128::from(n(u, k)) * u128::from(keep) / u128::from(all);
+            o["modelUsage"][&m][k] = u64::try_from(v).unwrap_or(u64::MAX).into();
+        }
+    }
+    for k in ["dailyActivity", "dailyModelTokens"] {
+        let kept: Vec<Value> = st[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| !late(d))
+            .cloned()
+            .collect();
+        o[k] = Value::Array(kept);
+    }
+    if st["longestSession"]["timestamp"]
+        .as_str()
+        .and_then(day)
+        .is_some_and(|x| x > cut)
+    {
+        o["longestSession"] = Value::Null;
+    }
+    o["lastComputedDate"] = ymd(cut).into();
+    o
 }
 
 /// Claude Code's cache plus what `live` found after its last count, as one stats object that is counted up to `today`.
@@ -1209,7 +1340,7 @@ mod tests {
         let sub = line("e", "assistant", "2026-11-24T11:00:00.000Z", a);
         std::fs::write(pd.join("s1/subagents/agent-1.jsonl"), sub).unwrap();
         let after = day("2026-11-23").unwrap_or(0);
-        let lv = live(&dir.path().to_string_lossy(), after, 0);
+        let lv = live(&[dir.path().join("projects")], after, 0);
         let d = &lv["dailyActivity"][0];
         assert_eq!(d["date"], "2026-11-24");
         assert_eq!(d["messageCount"], 5, "b, c, d, e, f once each: {lv}");
@@ -1229,6 +1360,32 @@ mod tests {
         assert_eq!(all["dailyActivity"].as_array().map(Vec::len), Some(2));
         assert_eq!(all["modelUsage"]["claude-opus-5-5"]["outputTokens"], 108);
         assert!(merge(&Value::Null, &json!({}), 0).is_null());
+    }
+
+    #[test]
+    fn moved_sessions_replace_the_cache_days() {
+        let dir = crate::scratch::Scratch::new("moved");
+        for f in ["2026-11-25_b", "2026-11-24_a/projects", "notes"] {
+            std::fs::create_dir_all(dir.path().join(f)).unwrap();
+        }
+        let (first, roots) = moved(&dir.path().to_string_lossy());
+        assert_eq!(first, day("2026-11-24"));
+        assert_eq!(roots.len(), 2);
+        let st = json!({"lastComputedDate": "2026-11-25", "totalMessages": 10, "totalSessions": 4,
+            "dailyActivity": [{"date": "2026-11-23", "messageCount": 6, "sessionCount": 3},
+                {"date": "2026-11-25", "messageCount": 4, "sessionCount": 1}],
+            "dailyModelTokens": [{"date": "2026-11-23", "tokensByModel": {"m": 30}},
+                {"date": "2026-11-25", "tokensByModel": {"m": 10}}],
+            "modelUsage": {"m": {"inputTokens": 20, "outputTokens": 20}},
+            "longestSession": {"timestamp": "2026-11-25T00:00:00.000Z", "duration": 9}});
+        let t = trim(&st, day("2026-11-23").unwrap_or(0));
+        assert_eq!(t["lastComputedDate"], "2026-11-23");
+        assert_eq!(t["totalMessages"], 6);
+        assert_eq!(t["totalSessions"], 3);
+        assert_eq!(t["dailyActivity"].as_array().map(Vec::len), Some(1));
+        assert_eq!(t["modelUsage"]["m"]["inputTokens"], 15);
+        assert!(t["longestSession"].is_null());
+        assert_eq!(trim(&st, day("2026-11-25").unwrap_or(0)), st);
     }
 
     #[test]
