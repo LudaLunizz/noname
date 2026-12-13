@@ -81,7 +81,7 @@ Other flags go straight to `claude`.
 | `shift+tab` | cycle mode (manual, accept edits, plan, auto) | `/resume` | older sessions |
 | `ctrl+o` | details | `/btw` | side question |
 | `→` | accept suggestion | `/model` | cycle models |
-| `ctrl+v`, `alt+v` | paste image | `/stats` | usage and stats tabs (`r` date range, `v` view) |
+| `ctrl+v`, `alt+v` | paste image | `/stats` | usage and stats tabs (`←/→` or `v` view, `r` date range) |
 | `ctrl+backspace` | delete word | `/tasks` | background tasks |
 | `ctrl+g` | edit in $EDITOR | `/mcp` | mcp servers |
 | `ctrl+b` | move to background | `/diff` | workspace diff |
@@ -110,7 +110,7 @@ Language servers can run a project's code (rust-analyzer runs build scripts and 
 
 - `/voice whisper|parakeet`: local dictation, model downloaded once (Linux only for now). Build with `--no-default-features` to leave it out.
 - `/phone`: text dropped as `.txt` into `~/.cache/slashphone/text/` lands in the input box.
-- `/noname` → **session files on /clear**: keep, move or delete Claude Code's session files on `/clear`.
+- `/noname` → **session files on /clear**: keep, move or delete Claude Code's session files on `/clear`. Moved sessions still count in the `/stats` Stats tab.
 
 ### Custom themes
 
