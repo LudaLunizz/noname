@@ -577,6 +577,7 @@ pub(crate) fn live(roots: &[std::path::PathBuf], after: i64, tz: i64) -> Value {
         msgs: u64,
         tools: u64,
         sess: u64,
+        long: u64,
         tok: std::collections::BTreeMap<String, u64>,
     }
     let mut days: std::collections::BTreeMap<i64, D> = Default::default();
@@ -638,6 +639,11 @@ pub(crate) fn live(roots: &[std::path::PathBuf], after: i64, tz: i64) -> Value {
                     .or_default() += 1;
             }
             let ms = u64::try_from(last - f0).unwrap_or(0) * 1000;
+            let start = (f0 + tz).div_euclid(86_400);
+            if start > after {
+                let d = days.entry(start).or_default();
+                d.long = d.long.max(ms);
+            }
             if longest.as_ref().is_none_or(|l| ms > l.0) {
                 let at = format!("{}T00:00:00.000Z", ymd((f0 + tz).div_euclid(86_400)));
                 longest = Some((ms, sid, at, n_new));
@@ -650,7 +656,7 @@ pub(crate) fn live(roots: &[std::path::PathBuf], after: i64, tz: i64) -> Value {
         days.iter()
             .filter(|(_, d)| d.msgs > 0)
             .map(|(k, d)| {
-                json!({"date": ymd(*k), "messageCount": d.msgs, "sessionCount": d.sess, "toolCallCount": d.tools})
+                json!({"date": ymd(*k), "messageCount": d.msgs, "sessionCount": d.sess, "toolCallCount": d.tools, "longestSessionMs": d.long})
             })
             .collect(),
     );
@@ -1062,15 +1068,21 @@ pub(crate) fn stats_lines(
             .sum()
     };
     let ls = &st["longestSession"];
-    let longest = ls["duration"]
-        .as_u64()
-        .filter(|_| {
+    // a shorter range takes the longest session that started in it (counted from the logs, not in Claude Code's cache)
+    let in_range = acts
+        .iter()
+        .filter(|x| range > 0 && x.0 >= lo)
+        .filter_map(|x| x.1["longestSessionMs"].as_u64())
+        .max()
+        .filter(|ms| *ms > 0);
+    let longest = in_range
+        .or(ls["duration"].as_u64().filter(|_| {
             range == 0
                 || ls["timestamp"]
                     .as_str()
                     .and_then(day)
                     .is_some_and(|d| d >= lo)
-        })
+        }))
         .map_or("N/A".to_string(), dur);
     let two = |v: &mut Vec<(char, String)>, a: &str, x: String, b: &str, y: String| {
         let l = format!("{:<17}{x}", format!("{a}:"));
@@ -1256,6 +1268,14 @@ mod tests {
         assert!(has(&w, "Sessions:        4"), "{w:?}");
         assert!(has(&w, "Favorite model:  CLAUDE-HAIKU-5-5"), "{w:?}");
         assert!(has(&w, "Longest session: N/A"), "{w:?}");
+        // a day counted from the logs knows its longest session, so the short range shows it
+        let mut st2 = st.clone();
+        st2["dailyActivity"][4]["longestSessionMs"] = json!(7_200_000);
+        let w2: Vec<String> = stats_lines(&st2, today, |m| m.to_uppercase(), 1, 0)
+            .into_iter()
+            .map(|x| x.1)
+            .collect();
+        assert!(has(&w2, "Longest session: 2h"), "{w2:?}");
         assert!(!has(&w, "Cache read"), "{w:?}");
         // models view
         let m = t(0, 1);
