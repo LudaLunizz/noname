@@ -1068,22 +1068,21 @@ pub(crate) fn stats_lines(
             .sum()
     };
     let ls = &st["longestSession"];
-    // a shorter range takes the longest session that started in it (counted from the logs, not in Claude Code's cache)
+    // a shorter range also takes the longest session that started in it (counted from the logs, not in Claude Code's cache)
     let in_range = acts
         .iter()
         .filter(|x| range > 0 && x.0 >= lo)
         .filter_map(|x| x.1["longestSessionMs"].as_u64())
         .max()
         .filter(|ms| *ms > 0);
-    let longest = in_range
-        .or(ls["duration"].as_u64().filter(|_| {
-            range == 0
-                || ls["timestamp"]
-                    .as_str()
-                    .and_then(day)
-                    .is_some_and(|d| d >= lo)
-        }))
-        .map_or("N/A".to_string(), dur);
+    let cached = ls["duration"].as_u64().filter(|_| {
+        range == 0
+            || ls["timestamp"]
+                .as_str()
+                .and_then(day)
+                .is_some_and(|d| d >= lo)
+    });
+    let longest = in_range.max(cached).map_or("N/A".to_string(), dur);
     let two = |v: &mut Vec<(char, String)>, a: &str, x: String, b: &str, y: String| {
         let l = format!("{:<17}{x}", format!("{a}:"));
         let pad = l.chars().count().max(32) + 2;
@@ -1276,6 +1275,12 @@ mod tests {
             .map(|x| x.1)
             .collect();
         assert!(has(&w2, "Longest session: 2h"), "{w2:?}");
+        st2["dailyActivity"][4]["longestSessionMs"] = json!(60_000);
+        let m2: Vec<String> = stats_lines(&st2, today, |m| m.to_uppercase(), 2, 0)
+            .into_iter()
+            .map(|x| x.1)
+            .collect();
+        assert!(has(&m2, "Longest session: 1h 2m"), "{m2:?}");
         assert!(!has(&w, "Cache read"), "{w:?}");
         // models view
         let m = t(0, 1);
