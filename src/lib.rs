@@ -2490,13 +2490,29 @@ impl App {
             let n = usage::TABS.len();
             match k.code {
                 KeyCode::Esc => self.pk = None,
+                // on the Stats tab Overview and Models come before the next tab, like the tabs in Claude Code
+                KeyCode::Right | KeyCode::Tab if p.tab == 3 && p.view == 0 => {
+                    p.view = 1;
+                    p.off = 0;
+                    redo = true;
+                }
+                KeyCode::Left | KeyCode::BackTab if p.tab == 3 && p.view == 1 => {
+                    p.view = 0;
+                    p.off = 0;
+                    redo = true;
+                }
                 KeyCode::Right | KeyCode::Tab => {
                     p.tab = (p.tab + 1) % n;
                     p.off = 0;
+                    p.view = 0;
+                    redo = p.tab == 3;
                 }
                 KeyCode::Left | KeyCode::BackTab => {
                     p.tab = (p.tab + n - 1) % n;
                     p.off = 0;
+                    // coming from the left end, Stats opens on its last view
+                    p.view = usize::from(p.tab == 3);
+                    redo = p.tab == 3;
                 }
                 KeyCode::Up => p.off = p.off.saturating_sub(1),
                 KeyCode::Down => p.off = (p.off + 1).min(h.saturating_sub(1)),
@@ -5735,6 +5751,36 @@ mod five_fix_tests {
             a.key(KeyEvent::new(KeyCode::Char('w'), Km::CONTROL));
             assert_eq!(a.inp, "");
         }
+    }
+
+    #[test]
+    fn arrows_walk_through_overview_and_models() {
+        let mut a = App::new();
+        a.pk = Some(Pk {
+            kind: 5,
+            tab: 2,
+            pages: vec![vec![]; usage::TABS.len()],
+            // already counted, so the panel does not read this machine's logs
+            st: serde_json::json!({}),
+            ..Default::default()
+        });
+        let at = |a: &App| a.pk.as_ref().map(|p| (p.tab, p.view));
+        let mut seen = vec![];
+        for _ in 0..4 {
+            a.key(KeyEvent::new(KeyCode::Right, Km::NONE));
+            seen.push(at(&a));
+        }
+        assert_eq!(
+            seen,
+            [Some((3, 0)), Some((3, 1)), Some((0, 0)), Some((1, 0))]
+        );
+        a.key(KeyEvent::new(KeyCode::Left, Km::NONE));
+        a.key(KeyEvent::new(KeyCode::Left, Km::NONE));
+        assert_eq!(at(&a), Some((3, 1)));
+        a.key(KeyEvent::new(KeyCode::Left, Km::NONE));
+        assert_eq!(at(&a), Some((3, 0)));
+        a.key(KeyEvent::new(KeyCode::Left, Km::NONE));
+        assert_eq!(at(&a), Some((2, 0)));
     }
 
     #[test]
