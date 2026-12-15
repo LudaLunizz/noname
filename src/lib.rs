@@ -4702,7 +4702,13 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
         live::setcodemode(/* on = */ true);
     }
     let args = profarg(args)?;
-    let (env, args) = take_env(args, std::env::var("NONAME_ENV").ok());
+    // `noname code` stays the code view; an env named code needs `--env code`
+    let (env, args) = take_env(args, std::env::var("NONAME_ENV").ok(), |w| {
+        w != "code"
+            && std::path::Path::new(&sys::cfgfile(&format!("envs/{w}")))
+                .join(".claude")
+                .is_dir()
+    });
     let mut args: Vec<String> = args
         .into_iter()
         .filter(|x| {
@@ -5660,10 +5666,18 @@ fn ttl(a: &App) -> String {
 static ENV: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// Takes `--env NAME` / `--env=NAME` out of the args; falls back to `fallback` (NONAME_ENV).
-fn take_env(args: Vec<String>, fallback: Option<String>) -> (Option<String>, Vec<String>) {
+/// A bare first word that `is_env` knows (`noname design`) counts as `--env design`.
+fn take_env(
+    args: Vec<String>,
+    fallback: Option<String>,
+    is_env: impl Fn(&str) -> bool,
+) -> (Option<String>, Vec<String>) {
     let mut env = fallback.filter(|x| !x.is_empty());
     let mut out = Vec::new();
-    let mut it = args.into_iter();
+    let mut it = args.into_iter().peekable();
+    if let Some(w) = it.next_if(|w| !w.starts_with('-') && is_env(w)) {
+        env = Some(w);
+    }
     while let Some(x) = it.next() {
         if x == "--env" {
             env = it.next();
@@ -6749,15 +6763,24 @@ mod fix_tests {
     #[test]
     fn env_flag_is_taken_out_of_the_claude_args() {
         let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let (e, r) = take_env(v(&["--env", "code", "-r", "x"]), None);
+        let no = |_: &str| false;
+        let (e, r) = take_env(v(&["--env", "code", "-r", "x"]), None, no);
         assert_eq!((e.as_deref(), r), (Some("code"), v(&["-r", "x"])));
-        let (e, r) = take_env(v(&["--env=blender"]), Some("video".into()));
+        let (e, r) = take_env(v(&["--env=blender"]), Some("video".into()), no);
         assert_eq!((e.as_deref(), r), (Some("blender"), vec![]));
         assert_eq!(
-            take_env(vec![], Some("video".into())).0.as_deref(),
+            take_env(vec![], Some("video".into()), no).0.as_deref(),
             Some("video")
         );
-        assert_eq!(take_env(vec![], Some(String::new())).0, None);
+        assert_eq!(take_env(vec![], Some(String::new()), no).0, None);
+        // bare first word: only when that env exists, and only in first place
+        let known = |w: &str| w == "design";
+        let (e, r) = take_env(v(&["design", "-r", "x"]), None, known);
+        assert_eq!((e.as_deref(), r), (Some("design"), v(&["-r", "x"])));
+        let (e, r) = take_env(v(&["hello"]), None, known);
+        assert_eq!((e, r), (None, v(&["hello"])));
+        let (e, r) = take_env(v(&["-r", "design"]), None, known);
+        assert_eq!((e, r), (None, v(&["-r", "design"])));
     }
 
     #[test]
