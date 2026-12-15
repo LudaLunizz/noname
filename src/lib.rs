@@ -4702,7 +4702,8 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
         live::setcodemode(/* on = */ true);
     }
     let args = profarg(args)?;
-    let args: Vec<String> = args
+    let (env, args) = take_env(args, std::env::var("NONAME_ENV").ok());
+    let mut args: Vec<String> = args
         .into_iter()
         .filter(|x| {
             !matches!(
@@ -4711,6 +4712,27 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
             )
         })
         .collect();
+    if let Some(e) = env {
+        // only plain names, so the value can never walk out of the envs folder
+        if e.is_empty()
+            || !e
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(io::Error::other(format!(
+                "environment {e:?}: use letters, digits, - or _"
+            )));
+        }
+        let d = sys::cfgfile(&format!("envs/{e}"));
+        if !std::path::Path::new(&d).join(".claude").is_dir() {
+            return Err(io::Error::other(format!(
+                "environment {e}: no {d}/.claude folder (put its skills in {d}/.claude/skills)"
+            )));
+        }
+        // claude loads .claude/skills from every --add-dir folder, so the env's skills come along
+        args.push(format!("--add-dir={d}"));
+        let _ = ENV.set(e);
+    }
     let solo = args.first().is_some_and(|x| x == "code");
     let mut a = if solo {
         App::solo(args.get(1).map(String::as_str))
@@ -5628,7 +5650,30 @@ fn ttl(a: &App) -> String {
     } else {
         ""
     };
-    format!("{st}noname · {d}")
+    match ENV.get() {
+        Some(e) => format!("{st}noname {e} · {d}"),
+        None => format!("{st}noname · {d}"),
+    }
+}
+
+/// The environment this window runs in (`--env NAME` or `NONAME_ENV`), shown in the title.
+static ENV: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Takes `--env NAME` / `--env=NAME` out of the args; falls back to `fallback` (NONAME_ENV).
+fn take_env(args: Vec<String>, fallback: Option<String>) -> (Option<String>, Vec<String>) {
+    let mut env = fallback.filter(|x| !x.is_empty());
+    let mut out = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(x) = it.next() {
+        if x == "--env" {
+            env = it.next();
+        } else if let Some(v) = x.strip_prefix("--env=") {
+            env = Some(v.to_string());
+        } else {
+            out.push(x);
+        }
+    }
+    (env, out)
 }
 
 fn editor(s: &str) -> Option<String> {
@@ -6699,6 +6744,20 @@ mod fix_tests {
         assert_eq!(ascii('\u{28ff}'), Some('.'));
         assert_eq!(ascii('a'), None);
         assert_eq!(ascii('─'), None);
+    }
+
+    #[test]
+    fn env_flag_is_taken_out_of_the_claude_args() {
+        let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (e, r) = take_env(v(&["--env", "code", "-r", "x"]), None);
+        assert_eq!((e.as_deref(), r), (Some("code"), v(&["-r", "x"])));
+        let (e, r) = take_env(v(&["--env=blender"]), Some("video".into()));
+        assert_eq!((e.as_deref(), r), (Some("blender"), vec![]));
+        assert_eq!(
+            take_env(vec![], Some("video".into())).0.as_deref(),
+            Some("video")
+        );
+        assert_eq!(take_env(vec![], Some(String::new())).0, None);
     }
 
     #[test]
