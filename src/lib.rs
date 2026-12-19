@@ -4703,12 +4703,12 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
     }
     let args = profarg(args)?;
     // `noname code` stays the code view; an env named code needs `--env code`
-    let (env, args) = take_env(args, std::env::var("NONAME_ENV").ok(), |w| {
+    let (asked, args) = take_env(args, |w| {
         w != "code"
             && std::path::Path::new(&sys::cfgfile(&format!("envs/{w}")))
                 .join(".claude")
                 .is_dir()
-    });
+    })?;
     let mut args: Vec<String> = args
         .into_iter()
         .filter(|x| {
@@ -4718,6 +4718,8 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
             )
         })
         .collect();
+    let solo = args.first().is_some_and(|x| x == "code");
+    let env = pick_env(asked, std::env::var("NONAME_ENV").ok(), solo, cx)?;
     if let Some(e) = env {
         // only plain names, so the value can never walk out of the envs folder
         if e.is_empty()
@@ -4737,9 +4739,8 @@ fn lp<T: V>(term: &mut Terminal<CrosstermBackend<io::Stdout>>, v: &mut T) -> io:
         }
         // claude loads .claude/skills from every --add-dir folder, so the env's skills come along
         args.push(format!("--add-dir={d}"));
-        let _ = ENV.set(e);
+        ENV.get_or_init(|| e);
     }
-    let solo = args.first().is_some_and(|x| x == "code");
     let mut a = if solo {
         App::solo(args.get(1).map(String::as_str))
     } else if std::env::var("NONAME_MOCK").is_ok() {
@@ -5665,14 +5666,17 @@ fn ttl(a: &App) -> String {
 /// The environment this window runs in (`--env NAME` or `NONAME_ENV`), shown in the title.
 static ENV: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// Takes `--env NAME` / `--env=NAME` out of the args; falls back to `fallback` (NONAME_ENV).
+/// Takes `--env NAME` / `--env=NAME` out of the args.
 /// A bare first word that `is_env` knows (`noname design`) counts as `--env design`.
+///
+/// # Errors
+///
+/// Returns an error when `--env` has no name after it.
 fn take_env(
     args: Vec<String>,
-    fallback: Option<String>,
     is_env: impl Fn(&str) -> bool,
-) -> (Option<String>, Vec<String>) {
-    let mut env = fallback.filter(|x| !x.is_empty());
+) -> io::Result<(Option<String>, Vec<String>)> {
+    let mut env = None;
     let mut out = Vec::new();
     let mut it = args.into_iter().peekable();
     if let Some(w) = it.next_if(|w| !w.starts_with('-') && is_env(w)) {
@@ -5680,14 +5684,43 @@ fn take_env(
     }
     while let Some(x) = it.next() {
         if x == "--env" {
-            env = it.next();
+            match it.next_if(|v| !v.starts_with('-')) {
+                Some(v) => env = Some(v),
+                None => return Err(io::Error::other("--env needs a name: --env NAME")),
+            }
         } else if let Some(v) = x.strip_prefix("--env=") {
             env = Some(v.to_string());
         } else {
             out.push(x);
         }
     }
-    (env, out)
+    Ok((env, out))
+}
+
+/// The environment to start in: the asked one, else `fallback` (NONAME_ENV).
+/// The code view never uses one, and other engines ignore NONAME_ENV.
+///
+/// # Errors
+///
+/// Returns an error when an environment is asked for with an engine other than claude.
+fn pick_env(
+    asked: Option<String>,
+    fallback: Option<String>,
+    solo: bool,
+    other: bool,
+) -> io::Result<Option<String>> {
+    if solo {
+        return Ok(None);
+    }
+    if other {
+        return match asked {
+            Some(e) => Err(io::Error::other(format!(
+                "environment {e}: environments need the claude engine"
+            ))),
+            None => Ok(None),
+        };
+    }
+    Ok(asked.or(fallback.filter(|x| !x.is_empty())))
 }
 
 fn editor(s: &str) -> Option<String> {
@@ -6764,23 +6797,34 @@ mod fix_tests {
     fn env_flag_is_taken_out_of_the_claude_args() {
         let v = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let no = |_: &str| false;
-        let (e, r) = take_env(v(&["--env", "code", "-r", "x"]), None, no);
+        let t = |a: &[&str], f: &dyn Fn(&str) -> bool| take_env(v(a), f).expect("valid args");
+        let (e, r) = t(&["--env", "code", "-r", "x"], &no);
         assert_eq!((e.as_deref(), r), (Some("code"), v(&["-r", "x"])));
-        let (e, r) = take_env(v(&["--env=blender"]), Some("video".into()), no);
+        let (e, r) = t(&["--env=blender"], &no);
         assert_eq!((e.as_deref(), r), (Some("blender"), vec![]));
-        assert_eq!(
-            take_env(vec![], Some("video".into()), no).0.as_deref(),
-            Some("video")
-        );
-        assert_eq!(take_env(vec![], Some(String::new()), no).0, None);
+        assert!(take_env(v(&["--env"]), no).is_err());
+        assert!(take_env(v(&["--env", "-r", "x"]), no).is_err());
         // bare first word: only when that env exists, and only in first place
         let known = |w: &str| w == "design";
-        let (e, r) = take_env(v(&["design", "-r", "x"]), None, known);
+        let (e, r) = t(&["design", "-r", "x"], &known);
         assert_eq!((e.as_deref(), r), (Some("design"), v(&["-r", "x"])));
-        let (e, r) = take_env(v(&["hello"]), None, known);
+        let (e, r) = t(&["hello"], &known);
         assert_eq!((e, r), (None, v(&["hello"])));
-        let (e, r) = take_env(v(&["-r", "design"]), None, known);
+        let (e, r) = t(&["-r", "design"], &known);
         assert_eq!((e, r), (None, v(&["-r", "design"])));
+    }
+
+    #[test]
+    fn env_is_picked_only_for_claude_chats() {
+        let s = |x: &str| Some(x.to_string());
+        let p = |a, f, solo, other| pick_env(a, f, solo, other).expect("valid env");
+        assert_eq!(p(None, s("video"), false, false), s("video"));
+        assert_eq!(p(s("design"), s("video"), false, false), s("design"));
+        assert_eq!(p(None, s(""), false, false), None);
+        assert_eq!(p(s("design"), s("video"), true, false), None);
+        assert_eq!(p(None, s("video"), true, true), None);
+        assert_eq!(p(None, s("video"), false, true), None);
+        assert!(pick_env(s("design"), None, false, true).is_err());
     }
 
     #[test]

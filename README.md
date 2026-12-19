@@ -115,7 +115,7 @@ An environment is a set of skills that only loads when you ask for it, so a desi
 ~/.config/noname/envs/design/.claude/skills/<skill>/SKILL.md     (Windows: %APPDATA%\noname\envs\...)
 ```
 
-Start it with `noname design`, `noname --env design` or `NONAME_ENV=design`. A first word only counts as an environment when that folder exists, so anything else still goes to `claude`; `code` stays the code view, so an environment named code needs `--env code`. noname passes the folder to `claude` with `--add-dir`, which loads its skills next to your global ones, and the window title shows the environment (`noname design · project`). Unlike `--profile`, it keeps your one Claude config: same login, sessions and settings.
+Start it with `noname design`, `noname --env design` or `NONAME_ENV=design`. A first word only counts as an environment when that folder exists, so anything else still goes to `claude`; `code` stays the code view, so an environment named code needs `--env code`. noname passes the folder to `claude` with `--add-dir`, which loads its skills next to your global ones, and the window title shows the environment (`noname design · project`). Unlike `--profile`, it keeps your one Claude config: same login, sessions and settings. Environments only work with the claude engine; `NONAME_ENV` is ignored in the code view and with `--codex`, `--opencode` or `--agy`.
 
 ### Extras
 
